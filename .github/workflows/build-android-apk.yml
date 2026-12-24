@@ -1,0 +1,43 @@
+name: Build Chosen Player Android TV APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build Android TV & Mobile APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Rename APK for distribution
+        run: |
+          mkdir -p release-apk
+          cp app/build/outputs/apk/release/app-release.apk release-apk/ChosenPlayer-AndroidTV-v1.0.apk
+
+      - name: Upload downloadable APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChosenPlayer-AndroidTV-v1.0
+          path: release-apk/ChosenPlayer-AndroidTV-v1.0.apk
+          retention-days: 90

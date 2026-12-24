@@ -1,0 +1,418 @@
+[
+  {
+    "Name": "EPGShare01 - US Sports",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_US_SPORTS1.xml.gz",
+    "CountryCode": "US",
+    "IsSportsFocused": true,
+    "Enabled": true,
+    "Priority": 5
+  },
+  {
+    "Name": "EPGShare01 - beIN Sports Global",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_BEIN1.xml.gz",
+    "CountryCode": "ALL",
+    "IsSportsFocused": true,
+    "Enabled": true,
+    "Priority": 5
+  },
+  {
+    "Name": "EPGShare01 - DAZN Global",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_DAZN1.xml.gz",
+    "CountryCode": "ALL",
+    "IsSportsFocused": true,
+    "Enabled": true,
+    "Priority": 5
+  },
+  {
+    "Name": "EPG.Team - Global & IL (3.3)",
+    "Url": "http://epg.team/tvteam.3.3.xml",
+    "CountryCode": "ALL",
+    "IsSportsFocused": true,
+    "Enabled": true,
+    "Priority": 8
+  },
+  {
+    "Name": "EPGShare01 - Israel (IL)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_IL1.xml.gz",
+    "CountryCode": "IL",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 10
+  },
+  {
+    "Name": "IPTV-EPG - Israel (IL)",
+    "Url": "https://iptv-epg.org/files/epg-il.xml.gz",
+    "CountryCode": "IL",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 11
+  },
+  {
+    "Name": "EPG.pw - Israel (IL)",
+    "Url": "https://epg.pw/xmltv/epg_IL.xml.gz",
+    "CountryCode": "IL",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 12
+  },
+  {
+    "Name": "Open-EPG - Israel 2",
+    "Url": "https://www.open-epg.com/files/israel2.xml.gz",
+    "CountryCode": "IL",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 19
+  },
+  {
+    "Name": "Open-EPG - Israel 3",
+    "Url": "https://www.open-epg.com/files/israel3.xml.gz",
+    "CountryCode": "IL",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 20
+  },
+  {
+    "Name": "Open-EPG - Israel 4",
+    "Url": "https://www.open-epg.com/files/israel4.xml.gz",
+    "CountryCode": "IL",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 21
+  },
+  {
+    "Name": "EPGShare01 - United Kingdom (UK)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz",
+    "CountryCode": "UK",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 10
+  },
+  {
+    "Name": "EPGShare01 - United States (US)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_US1.xml.gz",
+    "CountryCode": "US",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Germany (DE)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz",
+    "CountryCode": "DE",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Spain (ES)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_ES1.xml.gz",
+    "CountryCode": "ES",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - France (FR)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_FR1.xml.gz",
+    "CountryCode": "FR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Italy (IT)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz",
+    "CountryCode": "IT",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Netherlands (NL)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_NL1.xml.gz",
+    "CountryCode": "NL",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Portugal (PT)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_PT1.xml.gz",
+    "CountryCode": "PT",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Poland (PL)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_PL1.xml.gz",
+    "CountryCode": "PL",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Turkey (TR)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_TR1.xml.gz",
+    "CountryCode": "TR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Canada (CA)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_CA1.xml.gz",
+    "CountryCode": "CA",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Australia (AU)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_AU1.xml.gz",
+    "CountryCode": "AU",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - South Africa (ZA)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_ZA1.xml.gz",
+    "CountryCode": "ZA",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Greece (GR)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_GR1.xml.gz",
+    "CountryCode": "GR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Romania (RO)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_RO1.xml.gz",
+    "CountryCode": "RO",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Belgium (BE)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_BE1.xml.gz",
+    "CountryCode": "BE",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Sweden (SE)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_SE1.xml.gz",
+    "CountryCode": "SE",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Norway (NO)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_NO1.xml.gz",
+    "CountryCode": "NO",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Denmark (DK)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_DK1.xml.gz",
+    "CountryCode": "DK",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Brazil (BR)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_BR1.xml.gz",
+    "CountryCode": "BR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Argentina (AR)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_AR1.xml.gz",
+    "CountryCode": "ARG",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Mexico (MX)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_MX1.xml.gz",
+    "CountryCode": "MX",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Croatia (HR)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_HR1.xml.gz",
+    "CountryCode": "HR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Serbia (RS)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_RS1.xml.gz",
+    "CountryCode": "RS",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Switzerland (CH)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_CH1.xml.gz",
+    "CountryCode": "CH",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Austria (AT)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_AT1.xml.gz",
+    "CountryCode": "AT",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Ireland (IE)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_IE1.xml.gz",
+    "CountryCode": "IE",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - India (IN)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_IN1.xml.gz",
+    "CountryCode": "IN",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - UAE / MENA (AE)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_AE1.xml.gz",
+    "CountryCode": "AR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 15
+  },
+  {
+    "Name": "EPGShare01 - Saudi Arabia (SA)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_SA1.xml.gz",
+    "CountryCode": "AR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 16
+  },
+  {
+    "Name": "EPGShare01 - Qatar (QA)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_QA1.xml.gz",
+    "CountryCode": "AR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 16
+  },
+  {
+    "Name": "Open-EPG - Israel 1",
+    "Url": "https://www.open-epg.com/files/israel1.xml.gz",
+    "CountryCode": "IL",
+    "IsSportsFocused": false,
+    "Enabled": true,
+    "Priority": 18
+  },
+  {
+    "Name": "Open-EPG - UK Backup",
+    "Url": "https://www.open-epg.com/files/unitedkingdom1.xml.gz",
+    "CountryCode": "UK",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 40
+  },
+  {
+    "Name": "Open-EPG - USA Backup",
+    "Url": "https://www.open-epg.com/files/unitedstates1.xml.gz",
+    "CountryCode": "US",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 40
+  },
+  {
+    "Name": "Open-EPG - Germany Backup",
+    "Url": "https://www.open-epg.com/files/germany1.xml.gz",
+    "CountryCode": "DE",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 40
+  },
+  {
+    "Name": "Open-EPG - Spain Backup",
+    "Url": "https://www.open-epg.com/files/spain1.xml.gz",
+    "CountryCode": "ES",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 40
+  },
+  {
+    "Name": "Open-EPG - France Backup",
+    "Url": "https://www.open-epg.com/files/france1.xml.gz",
+    "CountryCode": "FR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 40
+  },
+  {
+    "Name": "Open-EPG - Italy Backup",
+    "Url": "https://www.open-epg.com/files/italy1.xml.gz",
+    "CountryCode": "IT",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 40
+  },
+  {
+    "Name": "Open-EPG - Arabic Backup",
+    "Url": "https://www.open-epg.com/files/arabic1.xml.gz",
+    "CountryCode": "AR",
+    "IsSportsFocused": false,
+    "Enabled": false,
+    "Priority": 40
+  },
+  {
+    "Name": "EPGShare01 - DirecTV Sports",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_DIRECTVSPORTS1.xml.gz",
+    "CountryCode": "ARG",
+    "IsSportsFocused": true,
+    "Enabled": false,
+    "Priority": 8
+  },
+  {
+    "Name": "EPGShare01 - S Sport Plus (TR)",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_SSPORTPLUS1.xml.gz",
+    "CountryCode": "TR",
+    "IsSportsFocused": true,
+    "Enabled": false,
+    "Priority": 8
+  },
+  {
+    "Name": "EPGShare01 - SportKlub",
+    "Url": "https://epgshare01.online/epgshare01/epg_ripper_SPORTKLUB1.xml.gz",
+    "CountryCode": "RS",
+    "IsSportsFocused": true,
+    "Enabled": false,
+    "Priority": 8
+  }
+]
