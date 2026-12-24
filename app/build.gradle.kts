@@ -1,9 +1,28 @@
+import java.security.KeyStore
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+// The signing key never lives in the project. GitHub Actions passes it through environment variables,
+// a local build can use keystore.properties (ignored by Git). See README-ANDROID-TV-HE.md.
+val signingFile = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun signingValue(envName: String, propName: String): String =
+    System.getenv(envName)?.takeIf { it.isNotBlank() } ?: signingFile.getProperty(propName).orEmpty()
+
+val releaseKeyFile = signingValue("ANDROID_KEYSTORE_FILE", "storeFile")
+val releaseKeyPassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "password")
+
+// Updates come from the GitHub repository that built the APK. It must not be the repository of the Windows version.
+val updateRepository = System.getenv("GITHUB_REPOSITORY")?.takeIf { Regex("[\\w.-]+/[\\w.-]+").matches(it) }
+    ?: "therealpuglatz/chosen-player-android"
 
 android {
     namespace = "com.chosenplayer.tv"
@@ -13,17 +32,36 @@ android {
         applicationId = "com.chosenplayer.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 320
-        versionName = "2.12"
+        // Raise both numbers for every published version
+        versionCode = 321
+        versionName = "2.13"
+        buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        if (releaseKeyFile.isNotEmpty()) {
+            create("release") {
+                storeFile = file(releaseKeyFile)
+                storeType = "PKCS12"
+                storePassword = releaseKeyPassword
+                // Windows saves the key without its name, so the name is taken from the file
+                keyAlias = KeyStore.getInstance("PKCS12").run {
+                    file(releaseKeyFile).inputStream().use { load(it, releaseKeyPassword.toCharArray()) }
+                    aliases().toList().single { isKeyEntry(it) }
+                }
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            // Without the key the APK stays unsigned. A debug key differs on every machine and would block updates.
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -85,4 +123,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.google.zxing:core:3.5.3")
+
+    testImplementation("junit:junit:4.13.2")
 }

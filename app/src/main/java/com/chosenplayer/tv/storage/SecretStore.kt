@@ -50,6 +50,9 @@ object SecretStore {
         }
     }
 
+    /** True for a value that was encrypted by another device or another installation. */
+    fun isUnreadable(stored: String): Boolean = stored.startsWith(PREFIX) && unprotect(stored).isEmpty()
+
     fun unprotect(stored: String): String {
         if (stored.isEmpty()) return ""
         return try {

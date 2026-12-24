@@ -2,7 +2,9 @@ package com.chosenplayer.tv.updates
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.chosenplayer.tv.BuildConfig
 import com.chosenplayer.tv.model.UpdateReleaseInfo
 import com.chosenplayer.tv.sources.SharedHttp
@@ -11,13 +13,14 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 object ApkUpdateService {
-    const val GITHUB_OWNER = "therealpuglatz"
-    const val GITHUB_REPO = "chosen-player"
     val CURRENT_VERSION: String = BuildConfig.VERSION_NAME
 
-    private const val LATEST_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+    // The repository that built this APK, see app/build.gradle.kts
+    private const val REPOSITORY = BuildConfig.UPDATE_REPOSITORY
+    private const val LATEST_API = "https://api.github.com/repos/$REPOSITORY/releases/latest"
 
     fun normalizeVersion(raw: String): String {
         var s = raw.trim().removePrefix("v").removePrefix("V")
@@ -46,13 +49,15 @@ object ApkUpdateService {
             .build()
 
         SharedHttp.client.newCall(req).execute().use { resp ->
+            // GitHub answers 404 when nothing was published yet, and also for a private repository
+            if (resp.code == 404) throw IllegalStateException("No published version was found")
             if (!resp.isSuccessful) throw IllegalStateException("GitHub HTTP ${resp.code}")
             val root = JSONObject(resp.body?.string() ?: "{}")
             val tag = root.optString("tag_name", "v$CURRENT_VERSION")
             val ver = normalizeVersion(tag)
             val title = root.optString("name", "Chosen Player $tag")
             val notes = root.optString("body", "")
-            val htmlUrl = root.optString("html_url", "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases")
+            val htmlUrl = root.optString("html_url", "https://github.com/$REPOSITORY/releases")
 
             var apkName = ""
             var apkUrl = ""
@@ -91,7 +96,9 @@ object ApkUpdateService {
         onProgress: (Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val outFile = File(dir, info.apkName.ifBlank { "ChosenPlayer-Update.apk" })
+        dir.listFiles()?.forEach { it.delete() }
+        // A fixed name: the name on the server must not decide where the file is written
+        val outFile = File(dir, "ChosenPlayer-Update.apk")
         val req = Request.Builder()
             .url(info.apkDownloadUrl)
             .header("User-Agent", "ChosenPlayer-AndroidTV/$CURRENT_VERSION")
@@ -116,10 +123,33 @@ object ApkUpdateService {
                             onProgress(pct)
                         }
                     }
+                    if (total > 0L && got != total) throw IOException("The download was cut off. Try again.")
                 }
             }
         }
+        checkApk(context, outFile)
         outFile
+    }
+
+    /** Explains in advance why Android would refuse the file. Android repeats these checks itself. */
+    @Suppress("DEPRECATION")
+    private fun checkApk(context: Context, apk: File) {
+        // GET_SIGNATURES because Android 9 returns no signingInfo for an APK file
+        val pm = context.packageManager
+        val update = pm.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNATURES)
+            ?: throw IllegalStateException("The downloaded file is not a valid app")
+        val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+        if (update.packageName != installed.packageName) {
+            throw IllegalStateException("The downloaded file is a different app")
+        }
+        val newKeys = update.signatures?.toSet().orEmpty()
+        val oldKeys = installed.signatures?.toSet().orEmpty()
+        if (newKeys.isNotEmpty() && oldKeys.isNotEmpty() && newKeys != oldKeys) {
+            throw IllegalStateException("The new version is signed with a different key. Create a backup, copy it to your phone, uninstall the app and install the new version.")
+        }
+        if (PackageInfoCompat.getLongVersionCode(update) <= PackageInfoCompat.getLongVersionCode(installed)) {
+            throw IllegalStateException("The published file is not newer than the installed version")
+        }
     }
 
     fun launchApkInstall(context: Context, apkFile: File) {

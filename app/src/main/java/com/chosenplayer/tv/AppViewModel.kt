@@ -3,7 +3,10 @@ package com.chosenplayer.tv
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.chosenplayer.tv.backup.BackupManager
+import com.chosenplayer.tv.backup.BackupVault
 import com.chosenplayer.tv.epg.EpgEngine
+import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.media.ImdbService
 import com.chosenplayer.tv.media.SubtitleService
 import com.chosenplayer.tv.model.*
@@ -83,7 +86,6 @@ data class AppUiState(
     val watchlist: List<WatchlistEntry> = emptyList(),
     val sleepTimerEndMs: Long = 0L,
     val sleepTimerRemainingMin: Int = 0,
-    val backupMessage: String = "",
     // v2.1 EPG Grid, Manual Assign EPG, Scheduled Recordings & Reminders
     val assignEpgChannel: ChannelItem? = null,
     val scheduledRecordings: List<ScheduledRecording> = emptyList(),
@@ -230,6 +232,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var liveCategoryLoadJob: Job? = null
     private var pendingStartupChannel: Pair<ChannelItem, Boolean>? = null
     private var activeLiveList: List<ChannelItem> = emptyList()
+
+    val backup = BackupManager(
+        context = app,
+        storage = storage,
+        scope = viewModelScope,
+        language = { _ui.value.language },
+        currentData = { currentBackupData() },
+        restoreBlocker = { restoreBlocker() },
+        applyRestored = { applyRestoredBackup(it) }
+    )
 
     init {
         var settings = storage.loadSettings()
@@ -587,6 +599,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val st = _ui.value.servers.firstOrNull { it.profile.id == serverId } ?: return
         if (st.busy) return
         val p = st.profile
+        val secret = when (p.type) {
+            SourceType.STALKER -> p.protectedMac
+            SourceType.XTREAM -> p.protectedPassword
+            SourceType.M3U -> ""
+        }
+        if (SecretStore.isUnreadable(secret)) {
+            val text = Loc.t("The saved password or MAC cannot be read on this device. Edit the server and type it again.", _ui.value.language)
+            updateServerState(serverId) { it.copy(statusText = text) }
+            _ui.value = _ui.value.copy(autoConnectingOnStartup = false, statusBanner = "${p.name}: $text")
+            return
+        }
         updateServerState(serverId) { it.copy(busy = true, connectProgress = 0.10f, statusText = "Connecting...") }
         _ui.value = _ui.value.copy(statusBanner = "Connecting to ${p.name}...")
 
@@ -2354,19 +2377,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun updateText(key: String?): String = Loc.t(key ?: "Unknown error", _ui.value.language)
+
     fun checkForUpdates(silent: Boolean = false) {
-        _ui.value = _ui.value.copy(updateChecking = !silent, updateMessage = if (silent) "" else "Checking...")
+        _ui.value = _ui.value.copy(updateChecking = !silent, updateMessage = "")
         viewModelScope.launch {
             try {
                 val info = ApkUpdateService.checkLatestApkRelease()
                 _ui.value = _ui.value.copy(
                     updateInfo = info,
                     updateChecking = false,
-                    updateMessage = if (info.hasUpdate) "v${info.version}" else if (silent) "" else "Up to date (v${ApkUpdateService.CURRENT_VERSION})"
+                    updateMessage = when {
+                        info.hasUpdate -> "${updateText("Update Available")}: v${info.version}"
+                        silent -> ""
+                        else -> "${updateText("You have the latest version")} (v${ApkUpdateService.CURRENT_VERSION})"
+                    }
                 )
             } catch (e: Throwable) {
                 if (!silent) {
-                    _ui.value = _ui.value.copy(updateChecking = false, updateMessage = "Check failed: ${e.message}")
+                    _ui.value = _ui.value.copy(updateChecking = false, updateMessage = "${updateText("Update check failed")}: ${updateText(e.message)}")
                 }
             }
         }
@@ -2375,16 +2404,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadAndInstallApkUpdate() {
         val info = _ui.value.updateInfo ?: return
         if (info.apkDownloadUrl.isBlank()) return
-        _ui.value = _ui.value.copy(updateDownloadPct = 0, updateMessage = "Downloading...")
+        _ui.value = _ui.value.copy(updateDownloadPct = 0, updateMessage = updateText("Downloading update..."))
         viewModelScope.launch {
             try {
                 val apkFile = ApkUpdateService.downloadApk(getApplication(), info) { pct ->
                     _ui.value = _ui.value.copy(updateDownloadPct = pct)
                 }
-                _ui.value = _ui.value.copy(updateDownloadPct = null, updateMessage = "Installing...")
+                _ui.value = _ui.value.copy(updateDownloadPct = null, updateMessage = updateText("Approve the installation on the screen. If the TV asks to allow installs from Chosen Player, allow it and press again."))
                 ApkUpdateService.launchApkInstall(getApplication(), apkFile)
             } catch (e: Throwable) {
-                _ui.value = _ui.value.copy(updateDownloadPct = null, updateMessage = "Update failed: ${e.message}")
+                _ui.value = _ui.value.copy(updateDownloadPct = null, updateMessage = "${updateText("Update failed")}: ${updateText(e.message)}")
             }
         }
     }
@@ -2937,86 +2966,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun createBackup() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val st = _ui.value
-                val bundle = BackupBundle(
-                    version = 2,
-                    exportedAtMs = System.currentTimeMillis(),
-                    settings = st.appSettings,
-                    servers = st.servers.map { it.profile },
-                    favorites = st.favorites,
-                    customGroups = st.customGroups,
-                    hiddenCategories = st.hiddenCategories,
-                    hiddenChannels = st.hiddenChannels,
-                    watchProgress = st.watchProgress,
-                    watchedEpisodes = st.watchedEpisodes,
-                    watchlist = st.watchlist,
-                    epgOverrides = storage.loadEpgOverrides()
-                )
-                val outFile = storage.exportBackup(bundle)
-                _ui.value = _ui.value.copy(
-                    backupMessage = "Backup saved: ${outFile.name}",
-                    statusBanner = "Backup saved: ${outFile.name}"
-                )
-            } catch (e: Throwable) {
-                _ui.value = _ui.value.copy(backupMessage = "Backup error: ${e.message}")
-            }
-        }
+    // ==================== BACKUP & RESTORE ====================
+
+    private fun currentBackupData(): BackupBundle {
+        val st = _ui.value
+        return BackupBundle(
+            version = BackupVault.VERSION,
+            exportedAtMs = System.currentTimeMillis(),
+            // The saved settings also hold the last server, channel, theme and language
+            settings = storage.loadSettings(),
+            servers = st.servers.map { it.profile },
+            favorites = st.favorites,
+            customGroups = st.customGroups,
+            hiddenCategories = st.hiddenCategories,
+            hiddenChannels = st.hiddenChannels,
+            watchProgress = st.watchProgress,
+            watchedEpisodes = st.watchedEpisodes,
+            watchlist = st.watchlist,
+            epgOverrides = storage.loadEpgOverrides()
+        )
     }
 
-    fun restoreLatestBackup() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val files = storage.listBackupFiles()
-                val latest = files.firstOrNull()
-                if (latest == null) {
-                    _ui.value = _ui.value.copy(backupMessage = "No backups found")
-                    return@launch
-                }
-                val bundle = storage.importBackup(latest)
-                if (bundle == null) {
-                    _ui.value = _ui.value.copy(backupMessage = "Backup file unreadable")
-                    return@launch
-                }
-                storage.saveSettings(bundle.settings)
-                storage.saveServers(bundle.servers)
-                storage.saveFavorites(bundle.favorites)
-                storage.saveCustomGroups(bundle.customGroups)
-                storage.saveHiddenCategories(bundle.hiddenCategories)
-                storage.saveHiddenChannels(bundle.hiddenChannels)
-                storage.saveWatchProgress(bundle.watchProgress)
-                storage.saveWatchedEpisodes(bundle.watchedEpisodes)
-                storage.saveWatchlist(bundle.watchlist)
-                storage.saveEpgOverrides(bundle.epgOverrides)
-
-                withContext(Dispatchers.Main) {
-                    applyAppThemePreset(bundle.settings.themeId)
-                    player.applySettings(bundle.settings)
-                    _ui.value = _ui.value.copy(
-                        appSettings = bundle.settings,
-                        themeId = bundle.settings.themeId,
-                        language = bundle.settings.language,
-                        favorites = bundle.favorites,
-                        customGroups = bundle.customGroups,
-                        hiddenCategories = bundle.hiddenCategories,
-                        hiddenChannels = bundle.hiddenChannels,
-                        recentChannelKeys = bundle.settings.recentChannelKeys,
-                        watchProgress = bundle.watchProgress,
-                        watchedEpisodes = bundle.watchedEpisodes,
-                        watchlist = bundle.watchlist,
-                        servers = bundle.servers.map { RuntimeServerState(profile = it, statusText = "Offline") },
-                        backupMessage = "Backup restored (${latest.name})",
-                        statusBanner = "Backup restored (${bundle.servers.size} servers)"
-                    )
-                }
-            } catch (e: Throwable) {
-                _ui.value = _ui.value.copy(backupMessage = "Restore error: ${e.message}")
-            }
-        }
+    private fun restoreBlocker(): String? = when {
+        recorder.active.value.isRecording -> "Stop the recording before restoring a backup"
+        _ui.value.servers.any { it.busy } -> "Wait until the server finishes connecting, then try again"
+        else -> null
     }
 
+    private fun applyRestoredBackup(bundle: BackupBundle): Boolean {
+        playbackJob?.cancel()
+        player.stop()
+        providers.clear()
+        // Shown servers must match the saved ones, also when lastServerId points to a server that is gone
+        val activeId = bundle.settings.lastServerId.takeIf { id -> bundle.servers.any { it.id == id } }
+            ?: bundle.servers.firstOrNull()?.id
+        val complete = storage.applyBackup(bundle)
+
+        applyAppThemePreset(bundle.settings.themeId)
+        player.applySettings(bundle.settings)
+        recorder.customDirPath = bundle.settings.recordingFolderPath
+        epgEngine.replaceManualOverrides(bundle.epgOverrides)
+        bundle.settings.customXmltvUrls.forEach { epgEngine.addCustomXmltvUrl(it) }
+        _ui.value = _ui.value.copy(
+            appSettings = bundle.settings,
+            themeId = bundle.settings.themeId,
+            language = bundle.settings.language,
+            favorites = bundle.favorites,
+            customGroups = bundle.customGroups,
+            hiddenCategories = bundle.hiddenCategories,
+            hiddenChannels = bundle.hiddenChannels,
+            recentChannelKeys = bundle.settings.recentChannelKeys,
+            watchProgress = bundle.watchProgress,
+            watchedEpisodes = bundle.watchedEpisodes,
+            watchlist = bundle.watchlist,
+            servers = bundle.servers.map { RuntimeServerState(profile = it, statusText = "Offline") },
+            activeServerId = activeId,
+            selectedChannel = null,
+            previewingChannelKey = null,
+            playingRadioStation = null,
+            playingMediaKind = "",
+            playingVod = null,
+            playingSeries = null,
+            playingEpisode = null,
+            vodItems = emptyList(),
+            seriesItems = emptyList()
+        )
+        if (activeId != null) connectServer(activeId, autoOpenLastChannel = false)
+        return complete
+    }
 
     // ==================== v2.1 LIVE TV HTTP 405 AUTOMATIC FALLBACK ====================
 
@@ -3353,6 +3370,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
+        backup.release()
         runCatching {
             player.pollProgress(force = true)
             saveActiveVodProgressIfNeeded()

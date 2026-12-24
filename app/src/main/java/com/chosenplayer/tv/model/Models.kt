@@ -320,7 +320,18 @@ data class BackupBundle(
     val watchProgress: Map<String, WatchProgressEntry> = emptyMap(),
     val watchedEpisodes: Set<String> = emptySet(),
     val watchlist: List<WatchlistEntry> = emptyList(),
-    val epgOverrides: Map<String, EpgOverride> = emptyMap()
+    val epgOverrides: Map<String, EpgOverride> = emptyMap(),
+    // Only inside a backup that is locked with a password
+    val secrets: List<ServerSecret> = emptyList()
+)
+
+@Serializable
+data class ServerSecret(
+    val serverId: String = "",
+    val mac: String = "",
+    val password: String = "",
+    // This device could no longer read the password when the backup was made
+    val incomplete: Boolean = false
 )
 
 data class UpdateReleaseInfo(

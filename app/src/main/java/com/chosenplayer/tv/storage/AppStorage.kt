@@ -6,6 +6,7 @@ import com.chosenplayer.tv.model.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -103,14 +104,17 @@ class AppStorage(private val context: Context) {
         }
     }
 
-    fun exportBackup(bundle: BackupBundle): File {
+    fun saveBackupFile(content: String): File {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val encoded = json.encodeToString(bundle)
-        val stamped = File(backupsDir, "ChosenPlayer_Backup_$stamp.json")
-        stamped.writeText(encoded, Charsets.UTF_8)
-        val latest = File(backupsDir, "ChosenPlayer_Backup_Latest.json")
-        latest.writeText(encoded, Charsets.UTF_8)
-        return stamped
+        val target = File(backupsDir, "ChosenPlayer_Backup_$stamp.json")
+        val tmp = File(backupsDir, "${target.name}.tmp")
+        try {
+            tmp.writeText(content, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) throw IOException("Could not create ${target.name}")
+        } finally {
+            tmp.delete()
+        }
+        return target
     }
 
     fun listBackupFiles(): List<File> {
@@ -120,15 +124,19 @@ class AppStorage(private val context: Context) {
             ?: emptyList()
     }
 
-    fun importBackup(file: File): BackupBundle? {
-        if (!file.exists()) return null
-        return try {
-            val txt = file.readText(Charsets.UTF_8).trimStart('\uFEFF')
-            if (txt.isBlank()) null else json.decodeFromString<BackupBundle>(txt)
-        } catch (_: Exception) {
-            null
-        }
-    }
+    /** Saves everything a backup contains. Returns false when any part could not be saved. */
+    fun applyBackup(bundle: BackupBundle): Boolean = listOf(
+        saveServers(bundle.servers),
+        saveSettings(bundle.settings),
+        saveFavorites(bundle.favorites),
+        saveCustomGroups(bundle.customGroups),
+        saveHiddenCategories(bundle.hiddenCategories),
+        saveHiddenChannels(bundle.hiddenChannels),
+        saveWatchProgress(bundle.watchProgress),
+        saveWatchedEpisodes(bundle.watchedEpisodes),
+        saveWatchlist(bundle.watchlist),
+        saveEpgOverrides(bundle.epgOverrides)
+    ).all { it }
 
     fun loadBundledEpgSources(): List<EpgSourceConfig> {
         return try {
@@ -151,14 +159,15 @@ class AppStorage(private val context: Context) {
         }
     }
 
-    private inline fun <reified T> write(name: String, value: T) {
-        try {
-            val f = file(name)
+    private inline fun <reified T> write(name: String, value: T): Boolean {
+        return try {
             val tmp = File(dataDir, "$name.tmp")
             tmp.writeText(json.encodeToString(value), Charsets.UTF_8)
-            if (f.exists()) f.delete()
-            tmp.renameTo(f)
+            val target = file(name)
+            // Android replaces the old file in one step, so a crash here cannot lose both
+            tmp.renameTo(target) || (target.delete() && tmp.renameTo(target))
         } catch (_: Exception) {
+            false
         }
     }
 }

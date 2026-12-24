@@ -4,14 +4,34 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this version as an update for all users
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.apk.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check that the signing key exists
+        env:
+          KEY: ${{ secrets.SIGNING_KEY_BASE64 }}
+          PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEY" ] || [ -z "$PASSWORD" ]; then
+            echo "::error::Missing repository secrets SIGNING_KEY_BASE64 and SIGNING_KEY_PASSWORD. See README-ANDROID-TV-HE.md."
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -27,17 +47,60 @@ jobs:
         with:
           gradle-version: 8.9
 
-      - name: Build Android TV & Mobile APK
-        run: gradle assembleRelease --no-daemon
+      - name: Run tests
+        run: gradle testReleaseUnitTest --no-daemon
 
-      - name: Rename APK for distribution
+      - name: Build signed APK
+        env:
+          KEY: ${{ secrets.SIGNING_KEY_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release-key.pfx
         run: |
+          trap 'rm -f "$ANDROID_KEYSTORE_FILE"' EXIT
+          printf '%s' "$KEY" | base64 --decode --ignore-garbage > "$ANDROID_KEYSTORE_FILE"
+          gradle assembleRelease --no-daemon
+
+      - name: Check the signature and name the APK
+        id: apk
+        run: |
+          version=$(jq -r '.elements[0].versionName' app/build/outputs/apk/release/output-metadata.json)
           mkdir -p release-apk
-          cp app/build/outputs/apk/release/app-release.apk release-apk/ChosenPlayer-AndroidTV-v1.0.apk
+          apk="release-apk/ChosenPlayer-AndroidTV-v$version.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner
+          "$signer" verify --print-certs "$apk"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Upload downloadable APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ChosenPlayer-AndroidTV-v1.0
-          path: release-apk/ChosenPlayer-AndroidTV-v1.0.apk
+          name: ChosenPlayer-AndroidTV
+          path: release-apk/*.apk
+          if-no-files-found: error
           retention-days: 90
+
+  publish:
+    needs: build-apk
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the built APK
+        uses: actions/download-artifact@v4
+        with:
+          name: ChosenPlayer-AndroidTV
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build-apk.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "::error::Version $VERSION is already published. Raise versionCode and versionName in app/build.gradle.kts."
+            exit 1
+          fi
+          gh release create "v$VERSION" *.apk --target "$GITHUB_SHA" --latest \
+            --title "Chosen Player Android TV $VERSION" --generate-notes

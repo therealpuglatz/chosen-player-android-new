@@ -643,6 +643,12 @@ class EpgEngine(private val storage: AppStorage) {
         matchCache.remove(channelKey)
     }
 
+    fun replaceManualOverrides(all: Map<String, EpgOverride>) {
+        overrides.clear()
+        overrides.putAll(all)
+        matchCache.clear()
+    }
+
     fun addCustomXmltvUrl(url: String) {
         val clean = url.trim()
         if (!clean.startsWith("http", ignoreCase = true)) return

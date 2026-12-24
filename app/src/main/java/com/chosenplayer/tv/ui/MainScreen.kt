@@ -232,6 +232,9 @@ fun ChosenPlayerAppRoot(
         )
     }
 
+    // Backup & Restore Dialog
+    BackupDialogHost(backup = vm.backup, lang = lang)
+
     // Themes Selector Dialog
     if (state.showThemesDialog) {
         ThemesDialog(
@@ -4846,8 +4849,14 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
 
         // Backup & Restore Card (v2.0)
         SettingsCard(title = Loc.t("Backup & Restore", lang)) {
-            if (state.backupMessage.isNotBlank()) {
-                Text(state.backupMessage, color = RoyalGoldLight, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            val backupState by vm.backup.state.collectAsState()
+            if (backupState.message.isNotBlank()) {
+                Text(
+                    "${Loc.t(backupState.message, lang)} ${backupState.detail}".trim(),
+                    color = RoyalGoldLight,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvActionButton(
@@ -4855,13 +4864,13 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                     icon = Icons.Default.Backup,
                     accentColor = RoyalGold,
                     contentColor = NavyDeep,
-                    onClick = { vm.createBackup() }
+                    onClick = { vm.backup.startCreate() }
                 )
                 TvActionButton(
-                    text = Loc.t("Restore Latest Backup", lang),
+                    text = Loc.t("Restore Backup", lang),
                     icon = Icons.Default.Restore,
                     accentColor = TurqAccent,
-                    onClick = { vm.restoreLatestBackup() }
+                    onClick = { vm.backup.startRestore() }
                 )
             }
         }

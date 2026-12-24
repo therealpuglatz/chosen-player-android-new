@@ -1,0 +1,15 @@
+.gradle/
+.idea/
+.kotlin/
+build/
+local.properties
+*.apk
+*.aab
+
+# Signing key - must never be uploaded
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+SIGNING_KEY_BASE64.txt
