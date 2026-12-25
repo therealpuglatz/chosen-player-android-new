@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.chosenplayer.tv.ui.ChosenPlayerAppRoot
+import com.chosenplayer.tv.ui.components.ScaledTexts
 import com.chosenplayer.tv.ui.theme.ChosenPlayerTheme
 
 class MainActivity : ComponentActivity() {
@@ -30,22 +31,16 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.ui.collectAsState()
             val layoutDir = if (state.language == "he") LayoutDirection.Rtl else LayoutDirection.Ltr
 
-            // Fix #3: Intercept Back press cleanly — exit fullscreen first, otherwise ask "Exit Chosen Player? Yes/No"
-            BackHandler(enabled = true) {
-                when {
-                    state.isFullscreen -> viewModel.setFullscreen(false)
-                    state.showQrPairingDialog -> viewModel.closeQrPairingDialog()
-                    state.showExitDialog -> viewModel.dismissExitDialog()
-                    else -> viewModel.requestExitDialog()
-                }
-            }
+            BackHandler(enabled = true) { viewModel.onBack() }
 
             CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
                 ChosenPlayerTheme(themeId = state.themeId) {
-                    ChosenPlayerAppRoot(
-                        vm = viewModel,
-                        onConfirmExit = { finish() }
-                    )
+                    ScaledTexts(if (state.appSettings.largeText) 1.15f else 1f) {
+                        ChosenPlayerAppRoot(
+                            vm = viewModel,
+                            onConfirmExit = { finish() }
+                        )
+                    }
                 }
             }
         }

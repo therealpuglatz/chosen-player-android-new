@@ -36,6 +36,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -170,7 +172,7 @@ private fun TvInteractiveSeekBar(
             Text(
                 text = if (isFocused) "◄  ${Loc.t("Use Left/Right to seek", lang)}  ►" else "",
                 color = RoyalGoldLight,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
@@ -260,7 +262,7 @@ fun FullscreenControlsOverlay(
     val activeServer = appState.servers.firstOrNull { it.profile.id == appState.activeServerId && it.connected }
         ?: appState.servers.firstOrNull { it.connected }
     val playingChannel = appState.playingChannel
-    val drawerChannels = remember(appState.activeServerId, appState.selectedCategoryId, appState.liveSearchQuery, activeServer?.liveChannels) {
+    val drawerChannels = remember(appState.activeServerId, appState.selectedCategoryId, appState.liveSearchQuery, activeServer?.liveChannels, appState.hiddenChannels, appState.hiddenCategories, appState.customGroups) {
         vm.getDisplayedLiveChannels()
     }
 
@@ -332,6 +334,11 @@ fun FullscreenControlsOverlay(
         }
     }
 
+    // The channels open on the right side in Hebrew, so the arrow that opens them is the right one
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val towardsDrawer = if (isRtl) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+    val awayFromDrawer = if (isRtl) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+
     val rootFocusable = (pState.isLive && drawerMode == FullscreenDrawerMode.NONE && !showTracksDialog) ||
         (!pState.isLive && !showVodOsd && !showTracksDialog)
 
@@ -360,7 +367,7 @@ fun FullscreenControlsOverlay(
                                 else -> { onExitFullscreen(); true }
                             }
                         }
-                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        towardsDrawer -> {
                             when (drawerMode) {
                                 FullscreenDrawerMode.NONE -> {
                                     showInfoBanner = false
@@ -374,7 +381,7 @@ fun FullscreenControlsOverlay(
                                 FullscreenDrawerMode.CATEGORIES_AND_CHANNELS -> true
                             }
                         }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        awayFromDrawer -> {
                             when (drawerMode) {
                                 FullscreenDrawerMode.CATEGORIES_AND_CHANNELS -> {
                                     drawerMode = FullscreenDrawerMode.CHANNELS
@@ -501,7 +508,7 @@ fun FullscreenControlsOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("● REC", color = Color.White, fontWeight = FontWeight.Black, fontSize = 13.sp)
-                Text("${recordingState.channelName} ($mb)", color = Color.White, fontSize = 12.sp)
+                Text("${recordingState.channelName} ($mb)", color = Color.White, fontSize = 13.sp)
             }
         }
 
@@ -585,7 +592,7 @@ fun FullscreenControlsOverlay(
                         Text(
                             text = Loc.t("► Back to Channels", lang),
                             color = TurqBright,
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                         LazyColumn(
@@ -665,7 +672,7 @@ fun FullscreenControlsOverlay(
                     Text(
                         text = Loc.t("◄ Categories · OK Play · ► Close", lang),
                         color = TurqBright,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
 
@@ -720,7 +727,7 @@ fun FullscreenControlsOverlay(
                                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             if (isPlayingThis) {
-                                                Text("▶", color = RoyalGold, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                                Text("▶", color = RoyalGold, fontSize = 12.sp, fontWeight = FontWeight.Black)
                                             }
                                             TvMarqueeText(
                                                 text = ch.name,
@@ -730,14 +737,14 @@ fun FullscreenControlsOverlay(
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
                                             if (ch.hasArchive) {
-                                                Text("↺", color = TurqBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                                Text("↺", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                                             }
                                         }
                                         if (nowProg != null) {
                                             Text(
                                                 text = "${timeFmt.format(Date(nowProg.startUtcMs))} · ${nowProg.title}",
                                                 color = TurqBright,
-                                                fontSize = 11.sp,
+                                                fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -826,7 +833,7 @@ fun FullscreenControlsOverlay(
                                         text = q.resolutionBadge,
                                         color = NavyDeep,
                                         fontWeight = FontWeight.Black,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         modifier = Modifier
                                             .background(RoyalGold, RoundedCornerShape(6.dp))
                                             .padding(horizontal = 7.dp, vertical = 2.dp)
@@ -837,7 +844,7 @@ fun FullscreenControlsOverlay(
                                         text = q.fpsBadge,
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         modifier = Modifier
                                             .background(NavySurface, RoundedCornerShape(6.dp))
                                             .padding(horizontal = 7.dp, vertical = 2.dp)
@@ -848,7 +855,7 @@ fun FullscreenControlsOverlay(
                                         text = q.audioBadge,
                                         color = TurqBright,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         modifier = Modifier
                                             .background(NavySurface, RoundedCornerShape(6.dp))
                                             .padding(horizontal = 7.dp, vertical = 2.dp)
@@ -859,7 +866,7 @@ fun FullscreenControlsOverlay(
                                         text = "🌙 ${appState.sleepTimerRemainingMin}m",
                                         color = RoyalGoldLight,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         modifier = Modifier
                                             .background(NavySurface, RoundedCornerShape(6.dp))
                                             .padding(horizontal = 7.dp, vertical = 2.dp)
@@ -872,10 +879,10 @@ fun FullscreenControlsOverlay(
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    text = "● LIVE",
+                                    text = "● ${Loc.t("LIVE", lang)}",
                                     color = Color(0xFFFCA5A5),
                                     fontWeight = FontWeight.Black,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     modifier = Modifier
                                         .background(DangerRed.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
                                         .padding(horizontal = 10.dp, vertical = 3.dp)
@@ -901,7 +908,7 @@ fun FullscreenControlsOverlay(
                                 Text(
                                     text = "${curProg.remainingMinutesAt(checkMs)} ${Loc.t("min left", lang)}",
                                     color = RoyalGoldLight,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -918,7 +925,7 @@ fun FullscreenControlsOverlay(
                                 Text(
                                     text = "${Loc.t("Up Next", lang)}: ${timeFmt.format(Date(nextProg.startUtcMs))} · ${nextProg.title}",
                                     color = TextMuted,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -971,6 +978,8 @@ fun FullscreenControlsOverlay(
                     }
                 }
 
+                // Time runs from left to right in every language, like the arrows that move it
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 // Interactive Seek Bar above the button row (press UP from Pause to scrub!)
                 TvInteractiveSeekBar(
                     chosenPlayer = chosenPlayer,
@@ -995,7 +1004,7 @@ fun FullscreenControlsOverlay(
                     )
                     // Default initial focus when pressing OK on VOD/Series -> 2nd OK immediately pauses!
                     TvActionButton(
-                        text = if (pState.isPlaying) "⏸ Pause" else "▶ Play",
+                        text = if (pState.isPlaying) "⏸ ${Loc.t("Pause", lang)}" else "▶ ${Loc.t("Play", lang)}",
                         accentColor = TurqAccent,
                         modifier = Modifier.focusRequester(vodPauseFocus),
                         onClick = { chosenPlayer.togglePlayPause(); vodOsdNonce++ }
@@ -1044,6 +1053,7 @@ fun FullscreenControlsOverlay(
                         accentColor = NavySurface,
                         onClick = { vm.openCurrentInExternalPlayer() }
                     )
+                }
                 }
             }
         }

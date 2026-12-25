@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -175,6 +177,7 @@ fun ChosenPlayerAppRoot(
                 val r = previewBounds!!
                 with(density) {
                     Modifier
+                        .align(AbsoluteAlignment.TopLeft) // the frame is measured from the left also in Hebrew
                         .absoluteOffset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
                         .size(r.width.toDp(), r.height.toDp())
                 }
@@ -193,6 +196,7 @@ fun ChosenPlayerAppRoot(
             Box(
                 modifier = with(density) {
                     Modifier
+                        .align(AbsoluteAlignment.TopLeft) // the frame is measured from the left also in Hebrew
                         .absoluteOffset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
                         .size(r.width.toDp(), r.height.toDp())
                 },
@@ -276,7 +280,7 @@ fun ChosenPlayerAppRoot(
                 onToggleLockCategory = { catId -> vm.toggleLockCategory(activeSrv.profile.id, catId) },
                 onUnhideAll = { vm.unhideAllCategoriesAndChannels() },
                 onCreateCustomGroup = { vm.createCustomGroup(it) },
-                onDeleteCustomGroup = { vm.deleteCustomGroup(it) },
+                onDeleteCustomGroup = { vm.askToDeleteCustomGroup(it) },
                 onDismiss = { vm.closeManageGroupsDialog() }
             )
         }
@@ -295,11 +299,23 @@ fun ChosenPlayerAppRoot(
 
     // Exit Confirmation Dialog (Fix #3)
     if (state.showExitDialog) {
-        ExitConfirmDialog(
+        ConfirmDialog(
+            title = Loc.t("Exit App", lang),
+            text = Loc.t("Are you sure you want to exit Chosen Player?", lang),
             lang = lang,
-            isRecording = recState.isRecording,
-            onConfirmExit = onConfirmExit,
+            note = if (recState.isRecording) Loc.t("The recording goes on also after you exit", lang) else "",
+            onConfirm = onConfirmExit,
             onDismiss = { vm.dismissExitDialog() }
+        )
+    }
+
+    if (state.deleteQuestion.isNotEmpty()) {
+        ConfirmDialog(
+            title = Loc.t(state.deleteQuestion, lang),
+            text = state.deleteName,
+            lang = lang,
+            onConfirm = { vm.confirmDelete() },
+            onDismiss = { vm.cancelDelete() }
         )
     }
 
@@ -510,7 +526,7 @@ private fun NavigationSidebar(
                 Text(
                     text = clockText,
                     color = TextMuted,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -542,7 +558,7 @@ private fun NavigationSidebar(
                         Text(
                             text = "v${BuildConfig.VERSION_NAME}",
                             color = RoyalGold,
-                            fontSize = 9.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -704,7 +720,7 @@ private fun TopHeaderStrip(
             Text(
                 text = state.epgStatus,
                 color = TurqBright,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -713,7 +729,7 @@ private fun TopHeaderStrip(
                 Text(
                     text = "·  ${state.statusBanner}",
                     color = TextSecondary,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -842,7 +858,7 @@ private fun HomeWorkspace(
                         fontWeight = FontWeight.SemiBold
                     )
                     Row(
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         if (connectedServers.isNotEmpty()) {
@@ -897,10 +913,7 @@ private fun HomeWorkspace(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         itemsIndexed(continueItems, key = { idx, e -> "hcw_${idx}_${e.mediaKey}" }) { _, entry ->
                             TvFocusCard(
-                                onClick = {
-                                    if (entry.mediaType == "vod") vm.resumeVodFromEntry(entry)
-                                    else vm.setSection(MainSection.SERIES)
-                                },
+                                onClick = { vm.resumeFromEntry(entry) },
                                 modifier = Modifier.width(228.dp)
                             ) {
                                 Column(
@@ -910,7 +923,7 @@ private fun HomeWorkspace(
                                     Text(
                                         text = if (entry.mediaType == "episode") "📺 ${Loc.t("Series", lang)}" else "🎬 ${Loc.t("VOD", lang)}",
                                         color = RoyalGoldLight,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                     Text(
@@ -921,6 +934,9 @@ private fun HomeWorkspace(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (entry.mediaType == "episode") {
+                                        Text(entry.subtitle, color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                     LinearProgressIndicator(
                                         progress = { entry.progressFraction },
                                         color = RoyalGold,
@@ -976,7 +992,7 @@ private fun HomeWorkspace(
                                         Text(
                                             text = nowProg?.let { "${timeFmt.format(Date(it.startUtcMs))} · ${it.title}" } ?: srv.profile.name,
                                             color = TurqBright,
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1030,7 +1046,7 @@ private fun HomeWorkspace(
                                         Text(
                                             text = nowProg?.title ?: ch.categoryName.ifBlank { srv.profile.name },
                                             color = RoyalGoldLight,
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1065,7 +1081,7 @@ private fun HomeWorkspace(
                                     Text(
                                         text = if (wl.mediaType == "series") "📺 ${Loc.t("Series", lang)}" else "🎬 ${Loc.t("VOD", lang)}",
                                         color = TurqBright,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(wl.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1100,7 +1116,7 @@ private fun SearchWorkspace(
 
     val activeServer = connectedServers.firstOrNull { it.profile.id == state.activeServerId } ?: connectedServers.first()
     val hasQuery = state.liveSearchQuery.trim().isNotEmpty()
-    val results = remember(state.activeServerId, state.liveSearchQuery, state.liveSearchEpgHits, activeServer.liveChannels) {
+    val results = remember(state.activeServerId, state.liveSearchQuery, state.liveSearchEpgHits, activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories, state.customGroups) {
         if (hasQuery) vm.getDisplayedLiveChannels() else emptyList()
     }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -1176,7 +1192,7 @@ private fun SearchWorkspace(
                 Text(
                     text = Loc.t("Press Down after closing keyboard to browse results", lang),
                     color = TurqBright,
-                    fontSize = 11.sp
+                    fontSize = 12.sp
                 )
             }
         }
@@ -1253,7 +1269,7 @@ private fun SearchWorkspace(
                                         fontSize = 15.sp,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (isRec) Text("● REC", color = DangerRed, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                    if (isRec) Text("● REC", color = DangerRed, fontSize = 12.sp, fontWeight = FontWeight.Black)
                                     if (ch.hasArchive) Text("↺", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                                     if (isFav) Text("★", color = RoyalGold, fontSize = 13.sp)
                                 }
@@ -1261,7 +1277,7 @@ private fun SearchWorkspace(
                                     Text(
                                         text = ch.categoryName,
                                         color = TextMuted,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1284,7 +1300,7 @@ private fun SearchWorkspace(
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 14.sp
                                     )
-                                    Text(badge, color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(badge, color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                     if (isHitLive) {
                                         LinearProgressIndicator(
                                             progress = { epgHit.progressAt(nowCheck) },
@@ -1304,10 +1320,10 @@ private fun SearchWorkspace(
                                     Text(
                                         text = "${timeFmt.format(Date(nowProg.startUtcMs))} – ${timeFmt.format(Date(nowProg.endUtcMs))}",
                                         color = RoyalGoldLight,
-                                        fontSize = 11.sp
+                                        fontSize = 12.sp
                                     )
                                 } else {
-                                    Text(Loc.t("No guide data", lang), color = TextMuted, fontSize = 12.sp)
+                                    Text(Loc.t("No guide data", lang), color = TextMuted, fontSize = 13.sp)
                                 }
                             }
 
@@ -1369,7 +1385,7 @@ private fun LiveTvWorkspace(
                         modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
                     )
                     Text(
-                        text = busySrv?.statusText?.ifBlank { state.statusBanner } ?: Loc.t("Connecting...", lang),
+                        text = busySrv?.statusText?.ifBlank { state.statusBanner }?.let { Loc.t(it, lang) } ?: Loc.t("Connecting...", lang),
                         color = TurqBright,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1387,7 +1403,7 @@ private fun LiveTvWorkspace(
     }
 
     val activeServer = connectedServers.firstOrNull { it.profile.id == state.activeServerId } ?: connectedServers.first()
-    val channels = remember(state.activeServerId, state.selectedCategoryId, state.liveSearchQuery, state.liveSearchEpgHits, activeServer.liveChannels) {
+    val channels = remember(state.activeServerId, state.selectedCategoryId, state.liveSearchQuery, state.liveSearchEpgHits, activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories, state.customGroups) {
         vm.getDisplayedLiveChannels()
     }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -1613,7 +1629,7 @@ private fun LiveTvWorkspace(
                     Text(
                         text = "${channels.size} ${Loc.t("Channels", lang)}",
                         color = RoyalGoldLight,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Row(
@@ -1627,7 +1643,7 @@ private fun LiveTvWorkspace(
                             text = if (state.liveSearchQuery.isNotBlank()) Loc.t("Searching channels & EPG", lang)
                             else Loc.t("Long-press OK for Catchup & Record", lang),
                             color = TurqBright,
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1738,7 +1754,7 @@ private fun LiveTvWorkspace(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             if (isPreviewing) {
-                                                Text("▶", color = RoyalGold, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                                                Text("▶", color = RoyalGold, fontSize = 13.sp, fontWeight = FontWeight.Black)
                                             }
                                             TvMarqueeText(
                                                 text = ch.name,
@@ -1748,7 +1764,7 @@ private fun LiveTvWorkspace(
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
                                             if (isRec) {
-                                                Text("● REC", color = DangerRed, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                                Text("● REC", color = DangerRed, fontSize = 12.sp, fontWeight = FontWeight.Black)
                                             }
                                             if (ch.hasArchive) {
                                                 Text("↺", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
@@ -1769,7 +1785,7 @@ private fun LiveTvWorkspace(
                                             Text(
                                                 text = "$badgePrefix · ${searchEpgHit.title}",
                                                 color = if (isHitLive) RoyalGoldLight else TurqBright,
-                                                fontSize = 12.sp,
+                                                fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -1786,7 +1802,7 @@ private fun LiveTvWorkspace(
                                             Text(
                                                 text = "${timeFmt.format(Date(nowProg.startUtcMs))} · ${nowProg.title}",
                                                 color = TurqBright,
-                                                fontSize = 12.sp,
+                                                fontSize = 13.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -1800,7 +1816,7 @@ private fun LiveTvWorkspace(
                                             Text(
                                                 text = ch.categoryName.ifBlank { Loc.t("No guide data", lang) },
                                                 color = TextMuted,
-                                                fontSize = 11.sp,
+                                                fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -1950,7 +1966,7 @@ private fun LiveTvWorkspace(
                                     Text(
                                         text = rightTag,
                                         color = RoyalGoldLight,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
@@ -2008,7 +2024,7 @@ private fun LiveTvWorkspace(
                                             Text(
                                                 text = nxt.description,
                                                 color = TextSecondary,
-                                                fontSize = 12.sp,
+                                                fontSize = 13.sp,
                                                 lineHeight = 18.sp
                                             )
                                         }
@@ -2105,7 +2121,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                             sel.name
                         },
                         color = RoyalGoldLight,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2115,7 +2131,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                         Text(
                             text = "${curProg.remainingMinutesAt(checkMs)} ${Loc.t("min left", lang)}",
                             color = TurqBright,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -2133,7 +2149,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                         ?: nextProg?.let { "${Loc.t("Up Next", lang)}: ${timeFmt.format(Date(it.startUtcMs))} · ${it.title}" }
                         ?: Loc.t("Click OK again for Fullscreen", lang),
                     color = TextSecondary,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     lineHeight = 17.sp,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
@@ -2256,7 +2272,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                         TvMarqueeText(
                             text = "${Loc.t("All Categories", lang)} (${activeServer.liveChannels.size})",
                             isFocused = focused,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
                         )
@@ -2281,7 +2297,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                             text = "★ ${grp.name}",
                             isFocused = focused,
                             color = RoyalGoldLight,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
                         )
@@ -2304,7 +2320,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                         TvMarqueeText(
                             text = cat.name,
                             isFocused = focused,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
                         )
                     }
@@ -2332,7 +2348,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                 Text(
                     text = "${channels.size} ${Loc.t("Channels", lang)}",
                     color = RoyalGoldLight,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.width(210.dp)
                 )
@@ -2341,7 +2357,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                         Text(
                             text = timeFmt.format(Date(windowStartMs + slot * 30L * 60_000L)),
                             color = TextMuted,
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             modifier = Modifier.weight(1f)
@@ -2448,7 +2464,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                                     Text(
                                         text = "${idx + 1}",
                                         color = if (isPreviewing) RoyalGold else TextMuted,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.width(26.dp)
                                     )
@@ -2464,7 +2480,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                                         text = (if (isPreviewing) "▶ " else "") + ch.name,
                                         isFocused = focused,
                                         color = if (isPreviewing || focused) Color.White else TextPrimary,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.weight(1f)
                                     )
@@ -2483,7 +2499,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                                                 .padding(horizontal = 8.dp),
                                             contentAlignment = Alignment.CenterStart
                                         ) {
-                                            Text(Loc.t("No guide data", lang), color = TextMuted, fontSize = 11.sp, maxLines = 1)
+                                            Text(Loc.t("No guide data", lang), color = TextMuted, fontSize = 12.sp, maxLines = 1)
                                         }
                                     } else {
                                         rowProgs.forEach { prog ->
@@ -2510,7 +2526,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                                                 Text(
                                                     text = prog.title,
                                                     color = if (isLive) Color.White else TextSecondary,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 12.sp,
                                                     fontWeight = if (isLive) FontWeight.Bold else FontWeight.Normal,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -2540,8 +2556,8 @@ private fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
         return
     }
 
-    val channels = remember(state.activeServerId, state.selectedCategoryId, activeServer.liveChannels) {
-        vm.getDisplayedLiveChannels().take(120)
+    val channels = remember(state.activeServerId, state.selectedCategoryId, activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories, state.customGroups) {
+        vm.getDisplayedLiveChannels()
     }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
@@ -2566,14 +2582,14 @@ private fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                 fontWeight = FontWeight.ExtraBold
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvActionButton(text = "-2h", accentColor = NavySurface, onClick = { vm.shiftEpgGridHours(-2) })
+                TvActionButton(text = "\u200E-2h", accentColor = NavySurface, onClick = { vm.shiftEpgGridHours(-2) })
                 TvActionButton(
                     text = Loc.t("Now", lang),
                     accentColor = if (state.epgGridOffsetHours == 0) RoyalGold else NavySurface,
                     contentColor = if (state.epgGridOffsetHours == 0) NavyDeep else Color.White,
                     onClick = { vm.resetEpgGridNow() }
                 )
-                TvActionButton(text = "+2h", accentColor = NavySurface, onClick = { vm.shiftEpgGridHours(+2) })
+                TvActionButton(text = "\u200E+2h", accentColor = NavySurface, onClick = { vm.shiftEpgGridHours(+2) })
             }
         }
 
@@ -2610,7 +2626,7 @@ private fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                             Text(ch.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (ch.hasArchive) "↺ Catchup" else ch.categoryName, color = if (ch.hasArchive) TurqBright else TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (ch.hasArchive) "↺ ${Loc.t("Archive", lang)}" else ch.categoryName, color = if (ch.hasArchive) TurqBright else TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -2619,7 +2635,7 @@ private fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                         Text(
                             text = Loc.t("No guide data", lang),
                             color = TextMuted,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 12.dp)
                         )
                     } else {
@@ -2645,7 +2661,7 @@ private fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                                 ) {
                                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         val tag = when {
-                                            isLive -> "● LIVE"
+                                            isLive -> "● ${Loc.t("LIVE", lang)}"
                                             isPast && ch.hasArchive -> "↺"
                                             isFuture -> "🕒"
                                             else -> ""
@@ -2653,13 +2669,13 @@ private fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                                         Text(
                                             text = "$tag ${timeFmt.format(Date(prog.startUtcMs))}–${timeFmt.format(Date(prog.endUtcMs))}",
                                             color = if (isLive) RoyalGoldLight else TurqBright,
-                                            fontSize = 10.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold
                                         )
                                         Text(
                                             text = prog.title,
                                             color = Color.White,
-                                            fontSize = 12.sp,
+                                            fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -2767,7 +2783,7 @@ private fun LiveSportsWorkspace(vm: AppViewModel, state: AppUiState) {
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp
                                 )
-                                Text(row.serverName, color = TextMuted, fontSize = 11.sp)
+                                Text(row.serverName, color = TextMuted, fontSize = 12.sp)
                             }
                             Column(modifier = Modifier.weight(1.6f)) {
                                 if (row.current != null) {
@@ -2781,10 +2797,10 @@ private fun LiveSportsWorkspace(vm: AppViewModel, state: AppUiState) {
                                     Text(
                                         text = "${timeFmt.format(Date(row.current.startUtcMs))} – ${timeFmt.format(Date(row.current.endUtcMs))}",
                                         color = RoyalGoldLight,
-                                        fontSize = 11.sp
+                                        fontSize = 12.sp
                                     )
                                 } else {
-                                    Text(Loc.t("No guide data", lang), color = TextMuted, fontSize = 12.sp)
+                                    Text(Loc.t("No guide data", lang), color = TextMuted, fontSize = 13.sp)
                                 }
                             }
                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = RoyalGold)
@@ -2911,7 +2927,7 @@ private fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Acti
             Text(
                 text = Loc.t("Click OK to browse past programs · Long-press for options", lang),
                 color = TextMuted,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -3010,7 +3026,7 @@ private fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Acti
                                 Text(
                                     text = "${idx + 1}",
                                     color = TextMuted,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.width(28.dp)
                                 )
@@ -3037,13 +3053,13 @@ private fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Acti
                                         Text(
                                             text = "↺ $durBadge",
                                             color = NavyDeep,
-                                            fontSize = 10.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Black,
                                             modifier = Modifier
                                                 .background(TurqBright, RoundedCornerShape(5.dp))
                                                 .padding(horizontal = 6.dp, vertical = 1.dp)
                                         )
-                                        if (isRec) Text("● REC", color = DangerRed, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                        if (isRec) Text("● REC", color = DangerRed, fontSize = 12.sp, fontWeight = FontWeight.Black)
                                         if (isFav) Text("★", color = RoyalGold, fontSize = 13.sp)
                                     }
                                     val epgHit = if (state.archiveSearchQuery.isNotBlank()) state.archiveSearchEpgHits[ch.uniqueKey] else null
@@ -3055,7 +3071,7 @@ private fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Acti
                                             Text(
                                                 text = Loc.t("EPG Match", lang),
                                                 color = NavyDeep,
-                                                fontSize = 9.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.Black,
                                                 modifier = Modifier
                                                     .background(RoyalGold, RoundedCornerShape(4.dp))
@@ -3064,7 +3080,7 @@ private fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Acti
                                             Text(
                                                 text = "${dateTimeFmt.format(Date(epgHit.startUtcMs))} · ${epgHit.title}",
                                                 color = RoyalGoldLight,
-                                                fontSize = 12.sp,
+                                                fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -3074,7 +3090,7 @@ private fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Acti
                                         Text(
                                             text = "${timeFmt.format(Date(nowProg.startUtcMs))} · ${nowProg.title}",
                                             color = RoyalGoldLight,
-                                            fontSize = 12.sp,
+                                            fontSize = 13.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -3082,7 +3098,7 @@ private fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Acti
                                         Text(
                                             text = ch.categoryName,
                                             color = TextMuted,
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -3137,7 +3153,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
             OutlinedTextField(
                 value = state.vodSearchQuery,
                 onValueChange = { vm.onVodSearchQueryChanged(it) },
-                placeholder = { Text(Loc.t("Search movies...", lang), color = TextMuted, fontSize = 12.sp) },
+                placeholder = { Text(Loc.t("Search movies...", lang), color = TextMuted, fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -3188,7 +3204,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                         text = if (state.vodSearching && state.vodSuggestions.isEmpty()) Loc.t("Searching...", lang)
                         else "${Loc.t("Suggestions", lang)} (${state.vodSuggestions.size})",
                         color = RoyalGoldLight,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     if (state.vodSearching) {
@@ -3220,11 +3236,11 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                         text = movie.name,
                                         isFocused = focused,
                                         color = Color.White,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     if (movie.rating.isNotBlank()) {
-                                        Text("★ ${movie.rating}", color = RoyalGold, fontSize = 10.sp)
+                                        Text("★ ${movie.rating}", color = RoyalGold, fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -3290,7 +3306,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                             Text(
                                 text = Loc.t("Click OK to resume · Long-press for details", lang),
                                 color = TextMuted,
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             )
                         }
                         LazyVerticalGrid(
@@ -3332,7 +3348,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                                 Text(
                                                     text = cleanYear,
                                                     color = Color.White,
-                                                    fontSize = 10.sp,
+                                                    fontSize = 12.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier
                                                         .align(Alignment.TopStart)
@@ -3344,7 +3360,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                             Text(
                                                 text = if (cleanRating.isNotEmpty()) "★ $cleanRating" else "★",
                                                 color = RoyalGoldLight,
-                                                fontSize = 10.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
@@ -3361,7 +3377,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                                 Text(
                                                     text = "▶ $clk",
                                                     color = NavyDeep,
-                                                    fontSize = 10.sp,
+                                                    fontSize = 12.sp,
                                                     fontWeight = FontWeight.Black,
                                                     modifier = Modifier
                                                         .align(Alignment.BottomStart)
@@ -3390,7 +3406,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                             Text(
                                                 text = wl.title,
                                                 color = Color.White,
-                                                fontSize = 12.sp,
+                                                fontSize = 13.sp,
                                                 lineHeight = 15.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 2,
@@ -3436,12 +3452,12 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(continueVod, key = { idx, e -> "cw_${idx}_${e.mediaKey}" }) { _, entry ->
                                     TvFocusCard(
-                                        onClick = { vm.resumeVodFromEntry(entry) },
+                                        onClick = { vm.resumeFromEntry(entry) },
                                         modifier = Modifier.width(205.dp)
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("▶ ${Loc.t("Continue Watching", lang)}", color = RoyalGoldLight, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                                            Text(entry.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("▶ ${Loc.t("Continue Watching", lang)}", color = RoyalGoldLight, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                            Text(entry.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             LinearProgressIndicator(
                                                 progress = { entry.progressFraction },
                                                 color = RoyalGold,
@@ -3463,8 +3479,8 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                                 val sec = wlProg.positionMs / 1000L
                                                 "★ ${Loc.t("Resume", lang)} ${sec / 60L}:%02d".format(sec % 60L)
                                             } else "★ ${Loc.t("Watchlist", lang)}"
-                                            Text(tagTxt, color = if (wlProg != null) RoyalGoldLight else TurqBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                                            Text(wl.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(tagTxt, color = if (wlProg != null) RoyalGoldLight else TurqBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                            Text(wl.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (wlProg != null && wlProg.progressFraction > 0f) {
                                                 LinearProgressIndicator(
                                                     progress = { wlProg.progressFraction },
@@ -3514,7 +3530,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                         Text(
                                             text = cleanYear,
                                             color = Color.White,
-                                            fontSize = 10.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .align(Alignment.TopStart)
@@ -3527,7 +3543,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                         Text(
                                             text = "★ $cleanRating",
                                             color = RoyalGoldLight,
-                                            fontSize = 10.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
@@ -3540,7 +3556,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                         Text(
                                             text = Loc.t("Series", lang),
                                             color = Color.White,
-                                            fontSize = 9.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             modifier = Modifier
                                                 .align(Alignment.BottomStart)
@@ -3552,7 +3568,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                     if (inWl) {
                                         Text(
                                             text = "🔖",
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             modifier = Modifier
                                                 .align(Alignment.BottomEnd)
                                                 .padding(5.dp)
@@ -3582,7 +3598,7 @@ private fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                     Text(
                                         text = movie.name,
                                         color = Color.White,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         lineHeight = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 2,
@@ -3652,7 +3668,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
             OutlinedTextField(
                 value = state.seriesSearchQuery,
                 onValueChange = { vm.onSeriesSearchQueryChanged(it) },
-                placeholder = { Text(Loc.t("Search series...", lang), color = TextMuted, fontSize = 12.sp) },
+                placeholder = { Text(Loc.t("Search series...", lang), color = TextMuted, fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
@@ -3703,7 +3719,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                         text = if (state.seriesSearching && state.seriesSuggestions.isEmpty()) Loc.t("Searching...", lang)
                         else "${Loc.t("Suggestions", lang)} (${state.seriesSuggestions.size})",
                         color = RoyalGoldLight,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     if (state.seriesSearching) {
@@ -3735,11 +3751,11 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                         text = series.name,
                                         isFocused = focused,
                                         color = Color.White,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     if (series.rating.isNotBlank()) {
-                                        Text("★ ${series.rating}", color = RoyalGold, fontSize = 10.sp)
+                                        Text("★ ${series.rating}", color = RoyalGold, fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -3804,7 +3820,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                             Text(
                                 text = Loc.t("Click OK to resume · Long-press for details", lang),
                                 color = TextMuted,
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             )
                         }
                         LazyVerticalGrid(
@@ -3847,7 +3863,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                                 Text(
                                                     text = cleanYear,
                                                     color = Color.White,
-                                                    fontSize = 10.sp,
+                                                    fontSize = 12.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier
                                                         .align(Alignment.TopStart)
@@ -3859,7 +3875,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                             Text(
                                                 text = if (cleanRating.isNotEmpty()) "★ $cleanRating" else "★",
                                                 color = RoyalGoldLight,
-                                                fontSize = 10.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
@@ -3874,7 +3890,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                                 Text(
                                                     text = "▶ S%02dE%02d · %d:%02d".format(latest.seasonNumber, latest.episodeNumber, m, s),
                                                     color = NavyDeep,
-                                                    fontSize = 10.sp,
+                                                    fontSize = 12.sp,
                                                     fontWeight = FontWeight.Black,
                                                     modifier = Modifier
                                                         .align(Alignment.BottomStart)
@@ -3903,7 +3919,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                             Text(
                                                 text = wl.title,
                                                 color = Color.White,
-                                                fontSize = 12.sp,
+                                                fontSize = 13.sp,
                                                 lineHeight = 15.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 2,
@@ -3958,8 +3974,8 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                             val tagTxt = if (latest != null && latest.positionMs > 10_000L) {
                                                 "▶ S%02dE%02d · %d:%02d".format(latest.seasonNumber, latest.episodeNumber, latest.positionMs / 60_000L, (latest.positionMs / 1000L) % 60L)
                                             } else "★ ${Loc.t("Watchlist", lang)}"
-                                            Text(tagTxt, color = if (latest != null) RoyalGoldLight else TurqBright, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                                            Text(wl.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(tagTxt, color = if (latest != null) RoyalGoldLight else TurqBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                            Text(wl.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (latest != null && latest.progressFraction > 0f) {
                                                 LinearProgressIndicator(
                                                     progress = { latest.progressFraction },
@@ -4010,7 +4026,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                         Text(
                                             text = cleanYear,
                                             color = Color.White,
-                                            fontSize = 10.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .align(Alignment.TopStart)
@@ -4023,7 +4039,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                         Text(
                                             text = "★ $cleanRating",
                                             color = RoyalGoldLight,
-                                            fontSize = 10.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
@@ -4035,7 +4051,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                     if (inWl) {
                                         Text(
                                             text = "🔖",
-                                            fontSize = 11.sp,
+                                            fontSize = 12.sp,
                                             modifier = Modifier
                                                 .align(Alignment.BottomEnd)
                                                 .padding(5.dp)
@@ -4065,7 +4081,7 @@ private fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                     Text(
                                         text = series.name,
                                         color = Color.White,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         lineHeight = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 2,
@@ -4213,7 +4229,7 @@ private fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                 Text(
                     text = "${stations.size} ${Loc.t("Radio Stations", lang)}",
                     color = RoyalGoldLight,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 6.dp)
                 )
@@ -4247,7 +4263,7 @@ private fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    Text(station.categoryName, color = TextMuted, fontSize = 11.sp)
+                                    Text(station.categoryName, color = TextMuted, fontSize = 12.sp)
                                 }
                                 if (isFav) Text("★", color = RoyalGold, fontSize = 14.sp)
                             }
@@ -4302,7 +4318,7 @@ private fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                             else -> "● ${Loc.t("Now Playing", lang)}"
                         },
                         color = TurqBright,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Spacer(modifier = Modifier.height(6.dp))
@@ -4392,7 +4408,7 @@ private fun FavoritesWorkspace(vm: AppViewModel, state: AppUiState) {
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
                         )
-                        Text(ch.categoryName, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(ch.categoryName, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Icon(Icons.Default.PlayArrow, contentDescription = null, tint = TurqBright)
                 }
@@ -4463,7 +4479,7 @@ private fun HistoryWorkspace(vm: AppViewModel, state: AppUiState) {
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
                             )
-                            Text(ch.categoryName, color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(ch.categoryName, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Icon(Icons.Default.PlayArrow, contentDescription = null, tint = TurqBright)
                     }
@@ -4568,7 +4584,7 @@ private fun RecordingsWorkspace(
                         Icon(Icons.Default.Movie, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(28.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(item.channelName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text("${dateFmt.format(Date(item.lastModifiedMs))}  ·  $mb", color = TextMuted, fontSize = 12.sp)
+                            Text("${dateFmt.format(Date(item.lastModifiedMs))}  ·  $mb", color = TextMuted, fontSize = 13.sp)
                         }
                         TvActionButton(
                             text = Loc.t("Play Recording", lang),
@@ -4581,7 +4597,7 @@ private fun RecordingsWorkspace(
                             text = Loc.t("Delete", lang),
                             icon = Icons.Default.Delete,
                             accentColor = DangerRed.copy(alpha = 0.8f),
-                            onClick = { vm.deleteRecording(item) }
+                            onClick = { vm.askToDeleteRecording(item) }
                         )
                     }
                 }
@@ -4655,10 +4671,10 @@ private fun ServersWorkspace(vm: AppViewModel, state: AppUiState) {
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
-                                    text = "${st.profile.type.name}  ·  ${st.statusText}" +
+                                    text = "${st.profile.type.name}  ·  ${Loc.t(st.statusText, lang)}" +
                                         if (st.expiryText.isNotBlank()) "  ·  ${Loc.t("Expires", lang)}: ${st.expiryText}" else "",
                                     color = if (st.connected) TurqBright else TextSecondary,
-                                    fontSize = 12.sp
+                                    fontSize = 13.sp
                                 )
                             }
                             if (st.busy) {
@@ -4711,7 +4727,7 @@ private fun ServersWorkspace(vm: AppViewModel, state: AppUiState) {
                                 text = Loc.t("Delete", lang),
                                 icon = Icons.Default.Delete,
                                 accentColor = DangerRed.copy(alpha = 0.8f),
-                                onClick = { vm.deleteServer(st.profile.id) }
+                                onClick = { vm.askToDeleteServer(st.profile) }
                             )
                         }
                     }
@@ -4763,6 +4779,20 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                     contentColor = if (lang == "he") NavyDeep else Color.White,
                     onClick = { vm.setLanguage("he") }
                 )
+            }
+        }
+
+        SettingsCard(title = Loc.t("Text Size", lang)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf(false to "Normal", true to "Large").forEach { (large, name) ->
+                    val chosen = state.appSettings.largeText == large
+                    TvActionButton(
+                        text = Loc.t(name, lang),
+                        accentColor = if (chosen) RoyalGold else NavySurface,
+                        contentColor = if (chosen) NavyDeep else Color.White,
+                        onClick = { vm.updatePlayerSettings { it.copy(largeText = large) } }
+                    )
+                }
             }
         }
 
@@ -4941,7 +4971,7 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                 OutlinedTextField(
                     value = recPathInput,
                     onValueChange = { recPathInput = it },
-                    placeholder = { Text(Loc.t("Default Storage", lang) + " (/storage/...)", color = TextMuted, fontSize = 12.sp) },
+                    placeholder = { Text(Loc.t("Default Storage", lang) + " (/storage/...)", color = TextMuted, fontSize = 13.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RoyalGold,
@@ -4970,7 +5000,7 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                 )
                 val activeSrv = state.servers.firstOrNull { it.profile.id == state.activeServerId }
                 if (activeSrv != null) {
-                    Text("${Loc.t("EPG Offset", lang)}: ${activeSrv.profile.epgOffsetMinutes}m", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("${Loc.t("EPG Offset", lang)}: ${activeSrv.profile.epgOffsetMinutes}m", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     TvActionButton(text = "-30m", accentColor = NavySurface, onClick = { vm.adjustServerEpgOffset(activeSrv.profile.id, -30) })
                     TvActionButton(text = "+30m", accentColor = NavySurface, onClick = { vm.adjustServerEpgOffset(activeSrv.profile.id, +30) })
                 }
@@ -4980,7 +5010,7 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                 OutlinedTextField(
                     value = customXmlUrl,
                     onValueChange = { customXmlUrl = it },
-                    placeholder = { Text(Loc.t("Add Custom XMLTV URL", lang), color = TextMuted, fontSize = 12.sp) },
+                    placeholder = { Text(Loc.t("Add Custom XMLTV URL", lang), color = TextMuted, fontSize = 13.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = RoyalGold,
@@ -5006,7 +5036,7 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                     Text(
                         url,
                         color = TextSecondary,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -5053,8 +5083,8 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
             }
         }
 
-        SettingsCard(title = "Android TV Remote") {
-            Text(Loc.t("Remote Tip", lang), color = TextSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+        SettingsCard(title = Loc.t("Android TV Remote", lang)) {
+            Text(Loc.t("Arrows move, OK selects, a long press on OK opens recording and archive. In full screen Up and Down change the channel, the arrow to the side of the list opens the channels, and Back closes. In a movie Left and Right move 15 seconds.", lang), color = TextSecondary, fontSize = 13.sp, lineHeight = 20.sp)
         }
     }
 }

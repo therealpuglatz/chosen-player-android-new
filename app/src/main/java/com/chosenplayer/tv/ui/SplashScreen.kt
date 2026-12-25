@@ -36,9 +36,9 @@ fun LaunchSplashScreen(onFinished: () -> Unit) {
 
     LaunchedEffect(Unit) {
         visiblePhase = true
-        delay(3900)
+        delay(1400)
         fadeOutPhase = true
-        delay(550)
+        delay(350)
         onFinished()
     }
 
@@ -53,7 +53,7 @@ fun LaunchSplashScreen(onFinished: () -> Unit) {
             visiblePhase -> 1f
             else -> 0f
         },
-        animationSpec = tween(durationMillis = 550),
+        animationSpec = tween(durationMillis = 350),
         label = "splash_alpha"
     )
 

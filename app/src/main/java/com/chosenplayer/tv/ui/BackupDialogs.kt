@@ -26,7 +26,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.chosenplayer.tv.backup.BackupManager
 import com.chosenplayer.tv.backup.BackupStep
@@ -34,6 +33,7 @@ import com.chosenplayer.tv.backup.BackupUiState
 import com.chosenplayer.tv.backup.BackupVault
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.pairing.QrCodeGenerator
+import com.chosenplayer.tv.ui.components.AppDialog
 import com.chosenplayer.tv.ui.components.TvActionButton
 import com.chosenplayer.tv.ui.theme.*
 import kotlinx.coroutines.delay
@@ -62,7 +62,7 @@ fun BackupDialogHost(backup: BackupManager, lang: String) {
         }
     }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = { backup.close() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {

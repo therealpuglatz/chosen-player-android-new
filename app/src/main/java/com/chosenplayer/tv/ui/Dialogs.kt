@@ -37,7 +37,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -47,6 +46,7 @@ import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.pairing.QrCodeGenerator
 import com.chosenplayer.tv.player.ChosenExoPlayer
 import com.chosenplayer.tv.storage.SecretStore
+import com.chosenplayer.tv.ui.components.AppDialog
 import com.chosenplayer.tv.ui.components.TvActionButton
 import com.chosenplayer.tv.ui.components.TvFocusCard
 import com.chosenplayer.tv.ui.theme.*
@@ -86,7 +86,7 @@ fun ChannelActionsDialog(
         runCatching { firstFocus.requestFocus() }
     }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = {
             if (SystemClock.elapsedRealtime() - openedAt >= 350L) onDismiss()
         },
@@ -147,7 +147,7 @@ fun ChannelActionsDialog(
                 Text(
                     text = "↺ ${Loc.t("Archive supported", lang)}",
                     color = TurqBright,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -327,7 +327,7 @@ fun VodDetailsDialog(
     val cast = imdb?.cast ?: ""
     val plot = imdb?.plot?.ifBlank { movie.description } ?: movie.description
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -359,7 +359,7 @@ fun VodDetailsDialog(
                 Text(
                     text = Loc.t("Movie Details", lang),
                     color = TurqBright,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
@@ -510,7 +510,7 @@ fun SeriesDetailsDialog(
     val rating = imdb?.rating?.ifBlank { series.rating } ?: series.rating
     val plot = imdb?.plot?.ifBlank { series.description } ?: series.description
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -549,7 +549,7 @@ fun SeriesDetailsDialog(
                         Text(
                             text = Loc.t("Series Details", lang),
                             color = TurqBright,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -598,7 +598,7 @@ fun SeriesDetailsDialog(
                     if (plot.isNotBlank() && !plot.trim().equals("N/A", ignoreCase = true)) {
                         Text(plot, color = TextSecondary, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     } else if (loadingImdb) {
-                        Text(Loc.t("Loading IMDb info...", lang), color = TextMuted, fontSize = 12.sp)
+                        Text(Loc.t("Loading IMDb info...", lang), color = TextMuted, fontSize = 13.sp)
                     }
                 }
             }
@@ -706,7 +706,7 @@ fun SeriesDetailsDialog(
                                                 Text(
                                                     text = "%d:%02d".format(m, s),
                                                     color = RoyalGoldLight,
-                                                    fontSize = 11.sp,
+                                                    fontSize = 12.sp,
                                                     fontWeight = FontWeight.ExtraBold
                                                 )
                                             }
@@ -750,7 +750,7 @@ fun TracksSelectionDialog(
         runCatching { firstFocus.requestFocus() }
     }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -897,7 +897,7 @@ fun ServerEditorDialog(
     )
     val noAutoCorrect = KeyboardOptions(autoCorrectEnabled = false)
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1052,7 +1052,7 @@ fun SubtitlesSearchDialog(
     onSelect: (SubtitleItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1086,7 +1086,7 @@ fun SubtitlesSearchDialog(
                             Text(
                                 text = headerContext,
                                 color = RoyalGoldLight,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1155,14 +1155,14 @@ fun SubtitlesSearchDialog(
                                     )
                                     Text(
                                         text = "${sub.source} · ${sub.language.uppercase(Locale.ROOT)}",
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         color = if (isWizdom) RoyalGoldLight else TurqBright,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 Text(
                                     text = if (sub.language.equals("he", true)) "🇮🇱 HE" else sub.language.uppercase(Locale.ROOT),
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = RoyalGold
                                 )
@@ -1196,7 +1196,7 @@ fun CatchupArchiveDialog(
         }
     }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1238,7 +1238,7 @@ fun CatchupArchiveDialog(
                 OutlinedTextField(
                     value = filterQuery,
                     onValueChange = { filterQuery = it },
-                    placeholder = { Text(Loc.t("Filter archive programs...", lang), color = TextMuted, fontSize = 12.sp) },
+                    placeholder = { Text(Loc.t("Filter archive programs...", lang), color = TextMuted, fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(18.dp)) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
@@ -1316,14 +1316,14 @@ fun CatchupArchiveDialog(
                                     )
                                     Text(
                                         text = timeFmt.format(Date(prog.startUtcMs)),
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         color = RoyalGold
                                     )
                                 }
                                 if (prog.description.isNotBlank()) {
                                     Text(
                                         text = prog.description,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         color = TextSecondary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -1339,10 +1339,12 @@ fun CatchupArchiveDialog(
 }
 
 @Composable
-fun ExitConfirmDialog(
+fun ConfirmDialog(
+    title: String,
+    text: String,
     lang: String,
-    isRecording: Boolean,
-    onConfirmExit: () -> Unit,
+    note: String = "",
+    onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val noFocus = remember { FocusRequester() }
@@ -1351,7 +1353,7 @@ fun ExitConfirmDialog(
         runCatching { noFocus.requestFocus() }
     }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1365,20 +1367,20 @@ fun ExitConfirmDialog(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = Loc.t("Exit App", lang),
+                text = title,
                 color = RoyalGoldLight,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold
             )
             Text(
-                text = Loc.t("Are you sure you want to exit Chosen Player?", lang),
+                text = text,
                 color = Color.White,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium
             )
-            if (isRecording) {
+            if (note.isNotEmpty()) {
                 Text(
-                    text = Loc.t("The recording goes on also after you exit", lang),
+                    text = note,
                     color = Color(0xFFFCA5A5),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
@@ -1397,7 +1399,7 @@ fun ExitConfirmDialog(
                 TvActionButton(
                     text = Loc.t("Yes", lang),
                     accentColor = DangerRed,
-                    onClick = onConfirmExit
+                    onClick = onConfirm
                 )
             }
         }
@@ -1417,7 +1419,7 @@ fun ThemesDialog(
         runCatching { activeFocus.requestFocus() }
     }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1496,14 +1498,14 @@ fun ThemesDialog(
                                 Text(
                                     text = preset.displaySubtitle(lang),
                                     color = TextMuted,
-                                    fontSize = 12.sp
+                                    fontSize = 13.sp
                                 )
                             }
                             if (isSelected) {
                                 Text(
                                     text = "✓ ${Loc.t("Active", lang)}",
                                     color = RoyalGoldLight,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
@@ -1532,7 +1534,7 @@ fun ManageGroupsDialog(
 ) {
     var newGroupName by remember { mutableStateOf("") }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1657,7 +1659,7 @@ fun ManageGroupsDialog(
                                 Text(
                                     text = if (isHidden) "🙈 ${Loc.t("Hidden", lang)}" else "👁 ${Loc.t("Visible", lang)}",
                                     color = if (isHidden) Color(0xFFFCA5A5) else TurqBright,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -1685,7 +1687,7 @@ fun PinPromptDialog(
     onDismiss: () -> Unit
 ) {
     var pin by remember(mode) { mutableStateOf("") }
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1756,7 +1758,7 @@ fun AssignEpgDialog(
     var offsetMin by remember(channel.uniqueKey) { mutableStateOf(0) }
     val matches = remember(query) { searchResults(query) }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1809,7 +1811,7 @@ fun AssignEpgDialog(
                     modifier = Modifier.weight(1f).height(50.dp)
                 )
                 TvActionButton(text = "-30m", accentColor = NavySurface, onClick = { offsetMin = (offsetMin - 30).coerceAtLeast(-720) })
-                Text("${offsetMin}m", color = TurqBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("${offsetMin}m", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 TvActionButton(text = "+30m", accentColor = NavySurface, onClick = { offsetMin = (offsetMin + 30).coerceAtMost(720) })
             }
 
@@ -1824,7 +1826,7 @@ fun AssignEpgDialog(
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                             Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Text(xmlId, color = TextMuted, fontSize = 11.sp)
+                            Text(xmlId, color = TextMuted, fontSize = 12.sp)
                         }
                     }
                 }
@@ -1847,7 +1849,7 @@ fun EpgProgramActionDialog(
     onDismiss: () -> Unit
 ) {
     val fmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1908,7 +1910,7 @@ fun QrPairingDialog(
         QrCodeGenerator.generateBitmap(pairingUrl, sizePx = 420)
     }
 
-    Dialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1960,7 +1962,7 @@ fun QrPairingDialog(
                 Text(
                     text = Loc.t("Or open this address on your phone browser:", lang),
                     color = TextSecondary,
-                    fontSize = 12.sp
+                    fontSize = 13.sp
                 )
                 Text(
                     text = pairingUrl.ifBlank { "..." },
@@ -1982,7 +1984,7 @@ fun QrPairingDialog(
                 Text(
                     text = Loc.t("Make sure phone and TV are on the same Wi-Fi", lang),
                     color = TextMuted,
-                    fontSize = 11.sp
+                    fontSize = 12.sp
                 )
                 Row(
                     modifier = Modifier.padding(top = 6.dp),

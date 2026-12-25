@@ -29,7 +29,31 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface as TvSurface
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.chosenplayer.tv.ui.theme.*
+
+/** How much bigger than usual the texts are. */
+val LocalTextScale = compositionLocalOf { 1f }
+
+/** A dialog window starts again from the text size of the system, so ours has to be passed into it. */
+@Composable
+fun AppDialog(onDismissRequest: () -> Unit, properties: DialogProperties, content: @Composable () -> Unit) {
+    val scale = LocalTextScale.current
+    Dialog(onDismissRequest = onDismissRequest, properties = properties) { ScaledTexts(scale, content) }
+}
+
+@Composable
+fun ScaledTexts(scale: Float, content: @Composable () -> Unit) {
+    val system = LocalDensity.current
+    CompositionLocalProvider(
+        LocalTextScale provides scale,
+        LocalDensity provides Density(system.density, system.fontScale * scale),
+        content = content
+    )
+}
 
 @Composable
 fun TvMarqueeText(
@@ -305,7 +329,7 @@ fun TvNavRailButton(
                     if (!badge.isNullOrBlank()) {
                         Text(
                             text = badge,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = if (isFocused) focusedFg else RoyalGoldLight
                         )

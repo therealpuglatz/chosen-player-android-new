@@ -280,6 +280,7 @@ data class AppSettings(
     val parentalLockSettings: Boolean = false,
     val lockedCategories: Set<String> = emptySet(), // "serverId|categoryId"
     val lockedChannels: Set<String> = emptySet(),
+    val largeText: Boolean = false,
     val pinFailures: Int = 0,
     val pinBlockedUntilMs: Long = 0L,
     // v2.0 Recent channel history

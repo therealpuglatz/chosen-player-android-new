@@ -75,6 +75,8 @@ data class SportsGuideRow(
 data class AppUiState(
     val showSplash: Boolean = true,
     val showExitDialog: Boolean = false,
+    val deleteQuestion: String = "", // a key of Loc, empty while nothing is asked
+    val deleteName: String = "",
     val showThemesDialog: Boolean = false,
     val showManageGroupsDialog: Boolean = false,
     val showPinDialog: Boolean = false,
@@ -254,6 +256,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingStartupChannel: Pair<ChannelItem, Boolean>? = null
     private var activeLiveList: List<ChannelItem> = emptyList()
     private var afterPin: (() -> Unit)? = null
+    private var afterConfirm: (() -> Unit)? = null
 
     private val openApp = object : RecordingCenter.OpenApp {
         override val player get() = this@AppViewModel.player
@@ -288,9 +291,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         recorder.customDirPath = settings.recordingFolderPath
         epgEngine.setCustomXmltvUrls(settings.customXmltvUrls)
 
-        epgEngine.onEpgUpdated = { status ->
+        epgEngine.onEpgUpdated = {
             viewModelScope.launch {
-                _ui.value = _ui.value.copy(epgStatus = status, epgRevision = _ui.value.epgRevision + 1)
+                _ui.value = _ui.value.copy(epgStatus = "${tr("Guide")}: ${epgEngine.totalIndexedChannels} ${tr("Channels")}", epgRevision = _ui.value.epgRevision + 1)
             }
         }
         recorder.onStatusMessage = { text, detail ->
@@ -365,7 +368,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             sleepTimerEndMs = 0L,
                             sleepTimerRemainingMin = 0,
                             isFullscreen = false,
-                            statusBanner = "Sleep timer finished"
+                            statusBanner = tr("Sleep timer finished")
                         )
                     } else {
                         val remMin = ((remMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
@@ -395,6 +398,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (pending != null) {
             playChannel(pending.first, goFullscreen = pending.second)
         }
+    }
+
+    /** The Back button, when no dialog is open. */
+    fun onBack() {
+        val st = _ui.value
+        when {
+            st.showSplash -> dismissSplash()
+            st.isFullscreen -> setFullscreen(false)
+            st.section != MainSection.HOME -> setSection(MainSection.HOME)
+            else -> requestExitDialog()
+        }
+    }
+
+    // ==================== CONFIRMATION BEFORE DELETING ====================
+
+    private fun askToDelete(question: String, name: String, delete: () -> Unit) {
+        afterConfirm = delete
+        _ui.value = _ui.value.copy(deleteQuestion = question, deleteName = name)
+    }
+
+    fun askToDeleteServer(server: ServerProfile) = askToDelete("Delete this server?", server.name) { deleteServer(server.id) }
+
+    fun askToDeleteRecording(item: RecordingFileItem) = askToDelete("Delete this recording?", item.channelName) { deleteRecording(item) }
+
+    fun askToDeleteCustomGroup(groupId: String) {
+        val group = _ui.value.customGroups.firstOrNull { it.id == groupId } ?: return
+        askToDelete("Delete this group?", group.name) { deleteCustomGroup(groupId) }
+    }
+
+    fun confirmDelete() {
+        val delete = afterConfirm
+        cancelDelete()
+        delete?.invoke()
+    }
+
+    fun cancelDelete() {
+        afterConfirm = null
+        _ui.value = _ui.value.copy(deleteQuestion = "", deleteName = "")
     }
 
     fun requestExitDialog() {
@@ -527,7 +568,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (t: Throwable) {
             _ui.value = _ui.value.copy(
                 showServerDialog = false,
-                statusBanner = "Save server error: ${t.message ?: t.javaClass.simpleName}"
+                statusBanner = "${tr("The server could not be saved")}: ${describe(t)}"
             )
         }
     }
@@ -535,6 +576,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteServer(serverId: String) {
         providers.remove(serverId)
         epgEngine.removeServerGuide(serverId)
+        if (_ui.value.nowPlaying?.serverId == serverId) stopPlayback()
         val remaining = _ui.value.servers.filterNot { it.profile.id == serverId }
         storage.saveServers(remaining.map { it.profile })
         val cur = storage.loadSettings()
@@ -575,7 +617,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             selectedChannel = if (_ui.value.selectedChannel?.serverId == serverId) null else _ui.value.selectedChannel,
             vodItems = if (_ui.value.activeServerId == serverId) emptyList() else _ui.value.vodItems,
             seriesItems = if (_ui.value.activeServerId == serverId) emptyList() else _ui.value.seriesItems,
-            statusBanner = "Disconnected"
+            statusBanner = tr("Offline")
         )
     }
 
@@ -616,7 +658,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         updateServerState(serverId) { it.copy(busy = true, connectProgress = 0.10f, statusText = "Connecting...") }
-        _ui.value = _ui.value.copy(statusBanner = "Connecting to ${p.name}...")
+        _ui.value = _ui.value.copy(statusBanner = "${p.name}: ${tr("Connecting...")}")
 
         viewModelScope.launch {
             try {
@@ -629,8 +671,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 provider.connect { msg ->
                     val pct = inferConnectProgress(msg)
-                    updateServerState(serverId) { it.copy(connectProgress = maxOf(it.connectProgress, pct), statusText = msg) }
-                    _ui.value = _ui.value.copy(statusBanner = "${p.name}: $msg")
+                    updateServerState(serverId) { it.copy(connectProgress = maxOf(it.connectProgress, pct), statusText = tr(msg)) }
+                    _ui.value = _ui.value.copy(statusBanner = "${p.name}: ${tr(msg)}")
                 }
 
                 updateServerState(serverId) { it.copy(connectProgress = 0.86f, statusText = "Finalizing channel list...") }
@@ -644,7 +686,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         connected = true,
                         busy = false,
                         connectProgress = 1.0f,
-                        statusText = "Online (${liveChs.size})",
+                        statusText = "${tr("Online")} (${liveChs.size})",
                         expiryText = provider.expiryText,
                         liveCategories = liveCats,
                         liveChannels = liveChs
@@ -677,7 +719,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     seriesItems = emptyList(),
                     seriesSuggestions = emptyList(),
                     autoConnectingOnStartup = false,
-                    statusBanner = "${p.name}: ${liveChs.size} channels loaded"
+                    statusBanner = "${p.name}: ${tr("Channels")}: ${liveChs.size}"
                 )
 
                 if (autoOpenLastChannel && liveChs.isNotEmpty()) {
@@ -771,11 +813,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 updateServerState(serverId) {
-                    it.copy(connected = false, busy = false, connectProgress = 0f, statusText = "Error: ${t.message ?: t.javaClass.simpleName}")
+                    it.copy(connected = false, busy = false, connectProgress = 0f, statusText = "${tr("Error")}: ${describe(t)}")
                 }
                 _ui.value = _ui.value.copy(
                     autoConnectingOnStartup = false,
-                    statusBanner = "${p.name}: ${t.message ?: "Connection failed"}"
+                    statusBanner = "${p.name}: ${describe(t)}"
                 )
             }
         }
@@ -1219,7 +1261,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if ((player.hasPlayed || e is IOException) && scheduleReconnect(player.hasPlayed)) {
                     player.showWaiting()
                 } else {
-                    val text = "${target.errorLabel}: ${e.message ?: "Failed"}"
+                    val text = "${tr(target.errorLabel)}: ${describe(e)}"
                     player.showError(if (player.hasPlayed) ChosenExoPlayer.CONNECTION_LOST else text)
                     _ui.value = _ui.value.copy(statusBanner = text)
                 }
@@ -1277,7 +1319,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!appVisible || freshLinkTried || target is NowPlaying.Radio || target is NowPlaying.Catchup) return false
         freshLinkTried = true
         val failedUrl = player.currentUrl
-        _ui.value = _ui.value.copy(statusBanner = "${target.title}: HTTP $httpCode, refreshing link...")
+        _ui.value = _ui.value.copy(statusBanner = "${target.title}: ${tr("Asking the server for a new link...")}")
         playbackJob?.cancel()
         playbackJob = viewModelScope.launch(Dispatchers.Main) {
             val link = try {
@@ -1400,7 +1442,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopRadio() {
         stopPlayback()
-        _ui.value = _ui.value.copy(statusBanner = "Radio stopped")
+        _ui.value = _ui.value.copy(statusBanner = tr("Radio stopped"))
     }
 
     // ==================== CHANNEL CONTEXT MENU (LONG-PRESS OK) ====================
@@ -1550,6 +1592,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopRecording() {
         recordings.stop()
         _ui.value = _ui.value.copy(contextMenuChannel = null)
+    }
+
+    private fun tr(key: String): String = Loc.t(key, _ui.value.language)
+
+    /** The usual network problems in words that say what to check. */
+    private fun describe(e: Throwable): String = when (e) {
+        is java.net.UnknownHostException -> tr("The server address was not found. Check the internet connection")
+        is java.net.SocketTimeoutException, is java.net.ConnectException -> tr("The server does not answer")
+        else -> e.message?.let { tr(it) } ?: e.javaClass.simpleName
     }
 
     /** [text] is a key of Loc, [detail] is shown as is. */
@@ -1750,7 +1801,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val prov = providers[srv.profile.id]
                 if (prov != null && toScan.isNotEmpty()) {
                     val lang = _ui.value.language
-                    val scanLabel = com.chosenplayer.tv.i18n.Loc.t("Scanning archive EPG", lang)
+                    val scanLabel = Loc.t("Scanning archive EPG", lang)
                     val total = toScan.size
                     val doneCount = AtomicInteger(0)
                     val lastUiUpdateMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -2144,7 +2195,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             vodDetailsItem = null,
             previewingChannelKey = null,
             isFullscreen = true,
-            statusBanner = if (startPositionMs > 10_000L) "▶ ${com.chosenplayer.tv.i18n.Loc.t("Resume", _ui.value.language)}: ${item.name} (${formatResumeClock(startPositionMs)})" else "Loading ${item.name}..."
+            statusBanner = if (startPositionMs > 10_000L) "▶ ${Loc.t("Resume", _ui.value.language)}: ${item.name} (${formatResumeClock(startPositionMs)})" else "${tr("Loading...")} ${item.name}"
         )
     }
 
@@ -2337,7 +2388,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.value = _ui.value.copy(
                     seasonsLoading = false,
                     episodesLoading = false,
-                    statusBanner = "Series error: ${t.message}"
+                    statusBanner = "${tr("Error")}: ${describe(t)}"
                 )
             }
         }
@@ -2468,10 +2519,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.value = _ui.value.copy(
                     subtitlesLoading = false,
                     showSubtitlesDialog = false,
-                    statusBanner = "Subtitle loaded: ${item.title}"
+                    statusBanner = "${tr("Subtitles loaded")}: ${item.title}"
                 )
             } catch (e: Throwable) {
-                _ui.value = _ui.value.copy(subtitlesLoading = false, subtitleMessage = "Error: ${e.message}")
+                _ui.value = _ui.value.copy(subtitlesLoading = false, subtitleMessage = "${tr("Error")}: ${describe(e)}")
             }
         }
     }
@@ -2573,6 +2624,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!next.add(channel.uniqueKey)) next.remove(channel.uniqueKey)
         storage.saveHiddenChannels(next)
         _ui.value = _ui.value.copy(hiddenChannels = next, contextMenuChannel = null)
+        if (channel.uniqueKey in next) showBanner("Hidden. To show it again: Manage Groups, Show All Hidden", channel.name)
     }
 
     fun unhideAllCategoriesAndChannels() {
@@ -2790,7 +2842,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val lang = _ui.value.language
         val banner = if (idx >= 0) {
             next.removeAt(idx)
-            "${com.chosenplayer.tv.i18n.Loc.t("Removed from Watchlist", lang)}: ${movie.name}"
+            "${Loc.t("Removed from Watchlist", lang)}: ${movie.name}"
         } else {
             next.add(
                 0,
@@ -2811,7 +2863,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     containerExtension = movie.containerExtension
                 )
             )
-            "★ ${com.chosenplayer.tv.i18n.Loc.t("Added to Watchlist", lang)}: ${movie.name}"
+            "★ ${Loc.t("Added to Watchlist", lang)}: ${movie.name}"
         }
         storage.saveWatchlist(next)
         _ui.value = _ui.value.copy(watchlist = next, statusBanner = banner)
@@ -2823,7 +2875,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val lang = _ui.value.language
         val banner = if (idx >= 0) {
             next.removeAt(idx)
-            "${com.chosenplayer.tv.i18n.Loc.t("Removed from Watchlist", lang)}: ${series.name}"
+            "${Loc.t("Removed from Watchlist", lang)}: ${series.name}"
         } else {
             next.add(
                 0,
@@ -2842,13 +2894,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     cmd = series.cmd
                 )
             )
-            "★ ${com.chosenplayer.tv.i18n.Loc.t("Added to Watchlist", lang)}: ${series.name}"
+            "★ ${Loc.t("Added to Watchlist", lang)}: ${series.name}"
         }
         storage.saveWatchlist(next)
         _ui.value = _ui.value.copy(watchlist = next, statusBanner = banner)
     }
 
-    fun resumeVodFromEntry(entry: WatchProgressEntry) {
+    /** Continues a movie or an episode from the place where it was stopped. */
+    fun resumeFromEntry(entry: WatchProgressEntry) {
+        if (entry.serverId !in providers) {
+            showBanner("Connect a server first", entry.title)
+            return
+        }
+        if (entry.mediaType == "vod") {
+            resumeVodFromEntry(entry)
+            return
+        }
+        val series = loadedSeriesCache[entry.serverId]?.values?.firstOrNull { it.id == entry.seriesId }
+            ?: SeriesItem(serverId = entry.serverId, id = entry.seriesId, name = entry.title, posterUrl = entry.posterUrl)
+        resumeSeriesFromProgress(series, entry)
+    }
+
+    private fun resumeVodFromEntry(entry: WatchProgressEntry) {
         val cached = loadedVodCache[entry.serverId]?.get(entry.mediaKey)
             ?: _ui.value.vodItems.firstOrNull { it.uniqueKey == entry.mediaKey }
         if (cached != null) {
@@ -2890,7 +2957,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 containerExtension = progress.containerExtension
             )
             _ui.value = _ui.value.copy(
-                statusBanner = "▶ ${com.chosenplayer.tv.i18n.Loc.t("Resume", _ui.value.language)}: ${series.name} S%02dE%02d (${formatResumeClock(progress.positionMs)})".format(progress.seasonNumber, progress.episodeNumber)
+                statusBanner = "▶ ${Loc.t("Resume", _ui.value.language)}: ${series.name} S%02dE%02d (${formatResumeClock(progress.positionMs)})".format(progress.seasonNumber, progress.episodeNumber)
             )
             playEpisode(series, ep, startPositionMs = progress.positionMs)
             return
@@ -2898,7 +2965,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         // Legacy saved progress without cmd/streamUrl: resolve exact season & episode from portal, then auto-resume!
         _ui.value = _ui.value.copy(
-            statusBanner = "▶ ${com.chosenplayer.tv.i18n.Loc.t("Resume", _ui.value.language)}: ${series.name} S%02dE%02d...".format(progress.seasonNumber, progress.episodeNumber)
+            statusBanner = "▶ ${Loc.t("Resume", _ui.value.language)}: ${series.name} S%02dE%02d...".format(progress.seasonNumber, progress.episodeNumber)
         )
         seriesLoadJob?.cancel()
         seriesLoadJob = viewModelScope.launch {
@@ -2980,39 +3047,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSleepTimerMinutes(minutes: Int) {
         if (minutes <= 0) {
-            _ui.value = _ui.value.copy(sleepTimerEndMs = 0L, sleepTimerRemainingMin = 0, statusBanner = "Sleep timer off")
+            _ui.value = _ui.value.copy(sleepTimerEndMs = 0L, sleepTimerRemainingMin = 0, statusBanner = tr("Sleep timer off"))
         } else {
             val end = System.currentTimeMillis() + minutes * 60_000L
-            _ui.value = _ui.value.copy(sleepTimerEndMs = end, sleepTimerRemainingMin = minutes, statusBanner = "Sleep timer: ${minutes}m")
+            _ui.value = _ui.value.copy(sleepTimerEndMs = end, sleepTimerRemainingMin = minutes, statusBanner = "${tr("Sleep Timer")}: $minutes ${tr("min")}")
         }
     }
 
     fun openCurrentInExternalPlayer() {
         val url = player.currentUrl
         if (url.isBlank()) {
-            _ui.value = _ui.value.copy(statusBanner = "No active stream to open externally")
+            _ui.value = _ui.value.copy(statusBanner = tr("Nothing is playing now"))
             return
         }
         val title = player.state.value.title.ifBlank { "Chosen Player" }
         stopPlayback()
         _ui.value = _ui.value.copy(isFullscreen = false)
         val ok = ChosenExoPlayer.openInExternalPlayer(getApplication(), url, title)
-        if (!ok) _ui.value = _ui.value.copy(statusBanner = "No external player app installed (install VLC or MX Player)")
+        if (!ok) _ui.value = _ui.value.copy(statusBanner = tr("No other player is installed. Install VLC or MX Player"))
     }
 
     fun openChannelInExternalPlayer(channel: ChannelItem) {
         val prov = providers[channel.serverId] ?: return
         if (askPin(needsPin(channel)) { openChannelInExternalPlayer(channel) }) return
-        _ui.value = _ui.value.copy(contextMenuChannel = null, statusBanner = "Opening ${channel.name} in external player...")
+        _ui.value = _ui.value.copy(contextMenuChannel = null, statusBanner = "${tr("Opening in another player...")} ${channel.name}")
         viewModelScope.launch {
             try {
                 val (url, _) = prov.resolveLiveUrl(channel)
                 stopPlayback()
                 _ui.value = _ui.value.copy(isFullscreen = false)
                 val ok = ChosenExoPlayer.openInExternalPlayer(getApplication(), url, channel.name)
-                if (!ok) _ui.value = _ui.value.copy(statusBanner = "No external player app installed")
+                if (!ok) _ui.value = _ui.value.copy(statusBanner = tr("No other player is installed. Install VLC or MX Player"))
             } catch (e: Throwable) {
-                _ui.value = _ui.value.copy(statusBanner = "External player error: ${e.message}")
+                _ui.value = _ui.value.copy(statusBanner = "${tr("Error")}: ${describe(e)}")
             }
         }
     }
@@ -3020,15 +3087,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openVodInExternalPlayer(item: VodItem) {
         val prov = providers[item.serverId] ?: return
         if (askPin(isVodLocked()) { openVodInExternalPlayer(item) }) return
-        _ui.value = _ui.value.copy(vodDetailsItem = null, statusBanner = "Opening ${item.name} in external player...")
+        _ui.value = _ui.value.copy(vodDetailsItem = null, statusBanner = "${tr("Opening in another player...")} ${item.name}")
         viewModelScope.launch {
             try {
                 val (url, _) = prov.resolveVodUrl(item)
                 stopPlayback()
                 val ok = ChosenExoPlayer.openInExternalPlayer(getApplication(), url, item.name)
-                if (!ok) _ui.value = _ui.value.copy(statusBanner = "No external player app installed")
+                if (!ok) _ui.value = _ui.value.copy(statusBanner = tr("No other player is installed. Install VLC or MX Player"))
             } catch (e: Throwable) {
-                _ui.value = _ui.value.copy(statusBanner = "External player error: ${e.message}")
+                _ui.value = _ui.value.copy(statusBanner = "${tr("Error")}: ${describe(e)}")
             }
         }
     }
@@ -3280,7 +3347,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _ui.value = _ui.value.copy(
             assignEpgChannel = null,
             epgRevision = _ui.value.epgRevision + 1,
-            statusBanner = "EPG updated for ${channel.name}"
+            statusBanner = "${tr("Guide updated")}: ${channel.name}"
         )
     }
 
@@ -3377,7 +3444,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _ui.value = _ui.value.copy(
             reminders = next,
             epgGridProgramAction = null,
-            statusBanner = "Reminder set: ${program.title}"
+            statusBanner = "${tr("Reminder set")}: ${program.title}"
         )
     }
 
@@ -3443,8 +3510,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val srv = PhonePairingServer(lang = lang) { payload ->
                 viewModelScope.launch(Dispatchers.Main) {
                     _ui.value = _ui.value.copy(
-                        qrPairingMessage = "✓ ${payload.name} — ${com.chosenplayer.tv.i18n.Loc.t("Server received from phone!", _ui.value.language)}",
-                        statusBanner = "${payload.name}: ${com.chosenplayer.tv.i18n.Loc.t("Server received from phone!", _ui.value.language)}"
+                        qrPairingMessage = "✓ ${payload.name} — ${Loc.t("Server received from phone!", _ui.value.language)}",
+                        statusBanner = "${payload.name}: ${Loc.t("Server received from phone!", _ui.value.language)}"
                     )
                     saveServer(
                         existingId = null,
@@ -3464,12 +3531,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _ui.value = _ui.value.copy(
                 showQrPairingDialog = true,
                 qrPairingUrl = url,
-                qrPairingMessage = com.chosenplayer.tv.i18n.Loc.t("Waiting for server from phone...", lang)
+                qrPairingMessage = Loc.t("Waiting for server from phone...", lang)
             )
         } catch (t: Throwable) {
             _ui.value = _ui.value.copy(
                 showQrPairingDialog = false,
-                statusBanner = "QR Pairing error: ${t.message ?: t.javaClass.simpleName}"
+                statusBanner = "${tr("Error")}: ${describe(t)}"
             )
         }
     }
