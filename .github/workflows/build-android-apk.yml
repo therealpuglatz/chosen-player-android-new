@@ -48,7 +48,19 @@ jobs:
           gradle-version: 8.9
 
       - name: Run tests
-        run: gradle testReleaseUnitTest --no-daemon
+        id: tests
+        run: |
+          set -o pipefail
+          gradle testReleaseUnitTest --no-daemon 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      # The full log is only open to signed-in users, so the reason is shown on the page of the build
+      - name: Show why the tests failed
+        if: ${{ failure() && steps.tests.outcome == 'failure' }}
+        run: |
+          reason=$(grep -E -A 6 '^e: | FAILED$|What went wrong' "$RUNNER_TEMP/tests.log" | head -n 80 | cut -c 1-300 || true)
+          [ -n "$reason" ] || reason=$(tail -n 40 "$RUNNER_TEMP/tests.log" | cut -c 1-300)
+          reason="${reason//'%'/%25}"; reason="${reason//$'\r'/}"; reason="${reason//$'\n'/%0A}"
+          echo "::error title=Tests failed::$reason"
 
       - name: Build signed APK
         env:
