@@ -162,6 +162,13 @@ class XtreamProvider(
         }
     }
 
+    override suspend fun readAccount(): AccountInfo? {
+        val info = JSONObject(getText(apiUrl(null)).trim()).optJSONObject("user_info") ?: return null
+        val max = info.optString("max_connections").trim().toIntOrNull()?.takeIf { it > 0 }
+        val active = info.optString("active_cons").trim().toIntOrNull()?.takeIf { max != null && it >= 0 }
+        return AccountInfo(info.optString("status").takeIf { it != "null" } ?: "", active, max.takeIf { active != null })
+    }
+
     override suspend fun connect(onProgress: (String) -> Unit) {
         if (baseUrl.isBlank() || (!baseUrl.startsWith("http://", true) && !baseUrl.startsWith("https://", true))) {
             throw IllegalArgumentException("Invalid Xtream server URL")

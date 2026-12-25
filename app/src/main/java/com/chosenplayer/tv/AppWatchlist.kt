@@ -4,6 +4,8 @@ import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.player.NowPlaying
+import com.chosenplayer.tv.sources.SourceProvider
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -49,29 +51,28 @@ fun AppViewModel.saveActiveVodProgressIfNeeded() {
         val ep = target.episode
         val effSeriesId = ep.seriesId.ifBlank { ser.id }
         val epKey = "${ep.serverId}|ep|$effSeriesId|${ep.seasonNumber}|${ep.episodeNumber}"
-        if (frac >= 0.90f) {
-            nextMap.remove(epKey)
-            nextWatched.add(epKey)
-        } else {
-            nextMap[epKey] = WatchProgressEntry(
-                mediaKey = epKey,
-                serverId = ser.serverId,
-                mediaType = "episode",
-                itemId = ep.id,
-                seriesId = ser.id,
-                title = ser.name,
-                subtitle = "S%02dE%02d · %s".format(ep.seasonNumber, ep.episodeNumber, ep.title),
-                posterUrl = ser.posterUrl,
-                positionMs = prog.positionMs,
-                durationMs = durationFor(epKey),
-                seasonNumber = ep.seasonNumber,
-                episodeNumber = ep.episodeNumber,
-                updatedAtMs = System.currentTimeMillis(),
-                cmd = ep.cmd,
-                streamUrl = ep.streamUrl,
-                containerExtension = ep.containerExtension
-            )
-        }
+        val entry = WatchProgressEntry(
+            mediaKey = epKey,
+            serverId = ser.serverId,
+            mediaType = "episode",
+            itemId = ep.id,
+            seriesId = ser.id,
+            title = ser.name,
+            subtitle = "S%02dE%02d · %s".format(ep.seasonNumber, ep.episodeNumber, ep.title),
+            posterUrl = ser.posterUrl,
+            positionMs = prog.positionMs,
+            durationMs = durationFor(epKey),
+            seasonNumber = ep.seasonNumber,
+            episodeNumber = ep.episodeNumber,
+            updatedAtMs = System.currentTimeMillis(),
+            cmd = ep.cmd,
+            streamUrl = ep.streamUrl,
+            containerExtension = ep.containerExtension
+        )
+        if (entry.isFinishedEpisode) nextWatched.add(epKey)
+        // Of the finished episodes only the last one says where the viewer is
+        nextMap.values.removeAll { it.isFinishedEpisode && it.serverId == entry.serverId && it.seriesId == entry.seriesId }
+        nextMap[epKey] = entry
     }
 
     storage.saveWatchProgress(nextMap)
@@ -174,12 +175,142 @@ fun AppViewModel.getUnifiedSeriesWatchlist(query: String = ""): List<WatchlistEn
     return if (q.isEmpty()) list else list.filter { it.title.lowercase(Locale.ROOT).contains(q) }
 }
 
+/** Movies and series together, the last watched first. The same list opens from the movies and from the series. */
+fun AppViewModel.getWatchlist(query: String = ""): List<WatchlistEntry> =
+    (getUnifiedVodWatchlist(query) + getUnifiedSeriesWatchlist(query)).sortedByDescending { watchProgressOf(it)?.updatedAtMs ?: 0L }
+
+fun AppViewModel.watchProgressOf(entry: WatchlistEntry): WatchProgressEntry? =
+    if (entry.mediaType == "series") getSeriesLatestProgress(entry.serverId, entry.itemId) else _ui.value.watchProgress[entry.mediaKey]
+
 fun AppViewModel.toggleVodWatchlistMode() {
-    _ui.value = _ui.value.copy(vodWatchlistOnly = !_ui.value.vodWatchlistOnly)
+    val open = !_ui.value.vodWatchlistOnly
+    // An old search would hide a part of the list, or all of it
+    if (open && _ui.value.vodSearchQuery.isNotEmpty()) loadVod(_ui.value.vodCategoryId, "")
+    _ui.value = _ui.value.copy(vodWatchlistOnly = open)
 }
 
 fun AppViewModel.toggleSeriesWatchlistMode() {
-    _ui.value = _ui.value.copy(seriesWatchlistOnly = !_ui.value.seriesWatchlistOnly)
+    val open = !_ui.value.seriesWatchlistOnly
+    if (open && _ui.value.seriesSearchQuery.isNotEmpty()) loadSeries(_ui.value.seriesCategoryId, "")
+    _ui.value = _ui.value.copy(seriesWatchlistOnly = open)
+}
+
+// ==================== WHAT CAN BE DONE WITH AN ITEM OF THE LIST ====================
+
+fun AppViewModel.openWatchMenu(entry: WatchlistEntry) {
+    val series = if (entry.mediaType == "series") resolveWatchlistSeriesItem(entry) else null
+    showWatchMenu(
+        WatchMenu(
+            title = entry.title,
+            posterUrl = entry.posterUrl,
+            movie = if (series == null) resolveWatchlistVodItem(entry) else null,
+            series = series,
+            progress = watchProgressOf(entry)
+        )
+    )
+}
+
+fun AppViewModel.openContinueMenu(entry: WatchProgressEntry) {
+    val isSeries = entry.mediaType == "episode"
+    showWatchMenu(
+        WatchMenu(
+            title = entry.title,
+            posterUrl = entry.posterUrl,
+            movie = if (isSeries) null else movieOf(entry),
+            series = if (isSeries) seriesOf(entry) else null,
+            progress = entry,
+            fromHome = true
+        )
+    )
+}
+
+private fun AppViewModel.showWatchMenu(menu: WatchMenu) {
+    val serverId = menu.series?.serverId ?: menu.movie?.serverId ?: return
+    nextEpisodeJob?.cancel()
+    val provider = providers[serverId]
+    val series = menu.series
+    val progress = menu.progress
+    val lookForNext = provider != null && series != null && progress != null
+    _ui.value = _ui.value.copy(watchMenu = menu.copy(online = provider != null, nextNote = if (lookForNext) WatchMenu.LOOKING_FOR_NEXT else ""))
+    if (provider == null || series == null || progress == null) return
+    nextEpisodeJob = viewModelScope.launch {
+        val found = runCatching { findNextEpisode(provider, series, progress) }
+        ensureActive() // closed meanwhile, and maybe opened for something else
+        val current = _ui.value.watchMenu ?: return@launch
+        val next = found.getOrNull()
+        val note = when {
+            next != null -> ""
+            found.isSuccess -> "This is the last episode"
+            else -> "The next episode could not be checked"
+        }
+        _ui.value = _ui.value.copy(watchMenu = current.copy(nextEpisode = next, nextNote = note, playNextWhenFound = false))
+        if (next != null && current.playNextWhenFound) playNextEpisode()
+    }
+}
+
+private suspend fun findNextEpisode(provider: SourceProvider, series: SeriesItem, after: WatchProgressEntry): EpisodeItem? {
+    val seasons = provider.getSeasons(series)
+    if (seasons.isEmpty()) throw IllegalStateException("No seasons")
+    suspend fun episodesOf(number: Int): List<EpisodeItem> = seasons.filter { it.seasonNumber == number }
+        .flatMap { season -> season.preloadedEpisodes.ifEmpty { provider.getEpisodes(series, season) } }
+    episodesOf(after.seasonNumber).filter { it.episodeNumber > after.episodeNumber }.minByOrNull { it.episodeNumber }?.let { return it }
+    for (number in seasons.map { it.seasonNumber }.filter { it > after.seasonNumber }.distinct().sorted()) {
+        episodesOf(number).minByOrNull { it.episodeNumber }?.let { return it }
+    }
+    return null
+}
+
+fun AppViewModel.closeWatchMenu() {
+    nextEpisodeJob?.cancel()
+    _ui.value = _ui.value.copy(watchMenu = null)
+}
+
+fun AppViewModel.playNextEpisode() {
+    val menu = _ui.value.watchMenu ?: return
+    val series = menu.series ?: return
+    val next = menu.nextEpisode
+    if (next == null) {
+        // Pressed before the server answered
+        if (nextEpisodeJob?.isActive == true) _ui.value = _ui.value.copy(watchMenu = menu.copy(playNextWhenFound = true))
+        return
+    }
+    closeWatchMenu()
+    playEpisode(series, next)
+}
+
+fun AppViewModel.playFromMenu(fromStart: Boolean) {
+    val menu = _ui.value.watchMenu ?: return
+    closeWatchMenu()
+    val progress = menu.progress
+    val position = if (fromStart || progress == null || progress.isFinishedEpisode) 0L else progress.positionMs
+    if (menu.movie != null) playVod(menu.movie, position)
+    else if (menu.series != null && progress != null) resumeSeriesFromProgress(menu.series, progress, position)
+}
+
+fun AppViewModel.openDetailsFromMenu() {
+    val menu = _ui.value.watchMenu ?: return
+    closeWatchMenu()
+    menu.movie?.let { openVodDetails(it) }
+    menu.series?.let { openSeriesDetails(it) }
+}
+
+/** From the home screen only the place in this movie or episode is forgotten. From the watch list the whole item goes. */
+fun AppViewModel.removeFromMenu() {
+    val menu = _ui.value.watchMenu ?: return
+    closeWatchMenu()
+    val st = _ui.value
+    val key = menu.movie?.uniqueKey ?: menu.series?.uniqueKey ?: return
+    val series = menu.series
+    val progress = if (menu.fromHome || series == null) {
+        st.watchProgress - (menu.progress?.mediaKey ?: key)
+    } else {
+        st.watchProgress.filterValues { !(it.mediaType == "episode" && it.serverId == series.serverId && it.seriesId == series.id) }
+    }
+    val watchlist = if (menu.fromHome) st.watchlist else st.watchlist.filter { it.mediaKey != key }
+    storage.saveWatchProgress(progress)
+    storage.saveWatchlist(watchlist)
+    _ui.value = st.copy(watchProgress = progress, watchlist = watchlist)
+    showBanner(if (menu.fromHome) "Removed from Continue Watching" else "Removed from Watchlist", menu.title)
 }
 
 fun AppViewModel.toggleWatchlistVod(movie: VodItem) {
@@ -256,18 +387,17 @@ fun AppViewModel.resumeFromEntry(entry: WatchProgressEntry) {
         resumeVodFromEntry(entry)
         return
     }
-    val series = loadedSeriesCache[entry.serverId]?.values?.firstOrNull { it.id == entry.seriesId }
-        ?: SeriesItem(serverId = entry.serverId, id = entry.seriesId, name = entry.title, posterUrl = entry.posterUrl)
-    resumeSeriesFromProgress(series, entry)
+    resumeSeriesFromProgress(seriesOf(entry), entry)
 }
 
-internal fun AppViewModel.resumeVodFromEntry(entry: WatchProgressEntry) {
-    val cached = loadedVodCache[entry.serverId]?.get(entry.mediaKey)
+private fun AppViewModel.seriesOf(entry: WatchProgressEntry): SeriesItem =
+    loadedSeriesCache[entry.serverId]?.values?.firstOrNull { it.id == entry.seriesId }
+        ?: SeriesItem(serverId = entry.serverId, id = entry.seriesId, name = entry.title, posterUrl = entry.posterUrl)
+
+private fun AppViewModel.movieOf(entry: WatchProgressEntry): VodItem =
+    loadedVodCache[entry.serverId]?.get(entry.mediaKey)
         ?: _ui.value.vodItems.firstOrNull { it.uniqueKey == entry.mediaKey }
-    if (cached != null) {
-        playVod(cached, startPositionMs = entry.positionMs)
-    } else {
-        val stub = VodItem(
+        ?: VodItem(
             serverId = entry.serverId,
             id = entry.itemId,
             name = entry.title,
@@ -277,13 +407,14 @@ internal fun AppViewModel.resumeVodFromEntry(entry: WatchProgressEntry) {
             streamUrl = entry.streamUrl,
             containerExtension = entry.containerExtension
         )
-        playVod(stub, startPositionMs = entry.positionMs)
-    }
+
+internal fun AppViewModel.resumeVodFromEntry(entry: WatchProgressEntry) {
+    playVod(movieOf(entry), startPositionMs = entry.positionMs)
 }
 
-fun AppViewModel.resumeSeriesFromProgress(series: SeriesItem, progress: WatchProgressEntry) {
+fun AppViewModel.resumeSeriesFromProgress(series: SeriesItem, progress: WatchProgressEntry, positionMs: Long = progress.positionMs) {
     val prov = providers[series.serverId] ?: return
-    if (askPin(isVodLocked()) { resumeSeriesFromProgress(series, progress) }) return
+    if (askPin(isVodLocked()) { resumeSeriesFromProgress(series, progress, positionMs) }) return
     val canDirectPlay = progress.streamUrl.isNotBlank() ||
         (prov.type != SourceType.STALKER && progress.itemId.isNotBlank()) ||
         (prov.type == SourceType.STALKER && progress.cmd.isNotBlank())
@@ -303,9 +434,9 @@ fun AppViewModel.resumeSeriesFromProgress(series: SeriesItem, progress: WatchPro
             containerExtension = progress.containerExtension
         )
         _ui.value = _ui.value.copy(
-            statusBanner = "▶ ${Loc.t("Resume", _ui.value.language)}: ${series.name} S%02dE%02d (${formatResumeClock(progress.positionMs)})".format(progress.seasonNumber, progress.episodeNumber)
+            statusBanner = "▶ ${if (positionMs > 0L) tr("Resume") + ": " else ""}${series.name} S%02dE%02d (${formatResumeClock(positionMs)})".format(progress.seasonNumber, progress.episodeNumber)
         )
-        playEpisode(series, ep, startPositionMs = progress.positionMs)
+        playEpisode(series, ep, startPositionMs = positionMs)
         return
     }
 
@@ -324,7 +455,7 @@ fun AppViewModel.resumeSeriesFromProgress(series: SeriesItem, progress: WatchPro
             val targetEp = eps.firstOrNull { it.episodeNumber == progress.episodeNumber }
                 ?: eps.firstOrNull { it.id == progress.itemId }
             if (targetEp != null) {
-                playEpisode(series, targetEp, startPositionMs = progress.positionMs)
+                playEpisode(series, targetEp, startPositionMs = positionMs)
                 return@launch
             }
         }
@@ -382,7 +513,9 @@ fun AppViewModel.openWatchlistVod(entry: WatchlistEntry, forceDetails: Boolean =
 fun AppViewModel.openWatchlistSeries(entry: WatchlistEntry, forceDetails: Boolean = false) {
     val item = resolveWatchlistSeriesItem(entry)
     val latest = getSeriesLatestProgress(entry.serverId, entry.itemId)
-    if (!forceDetails && latest != null && latest.positionMs > 10_000L && providers.containsKey(item.serverId)) {
+    if (!forceDetails && latest?.isFinishedEpisode == true) {
+        openWatchMenu(entry)
+    } else if (!forceDetails && latest != null && latest.positionMs > 10_000L && providers.containsKey(item.serverId)) {
         resumeSeriesFromProgress(item, latest)
     } else {
         openSeriesDetails(item)

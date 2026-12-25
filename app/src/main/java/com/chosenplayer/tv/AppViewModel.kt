@@ -45,12 +45,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal var imdbJob: Job? = null
     internal var focusEpgJob: Job? = null
     internal var seriesLoadJob: Job? = null
+    internal var nextEpisodeJob: Job? = null
     var onRequestPip: (() -> Unit)? = null
     internal var playbackJob: Job? = null
     internal val reconnect = ReconnectPolicy()
     internal var freshLinkTried = false
     internal var reconnectsBesideRecording = 0
     internal var lastLiveKey: String? = null
+    internal val accountAskedAtMs = HashMap<String, Long>()
     internal var appVisible = true
     internal var reopenOnReturn = false
     internal var resumeOnReturn = false
@@ -120,7 +122,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             recordings.schedule.collect { _ui.value = _ui.value.copy(scheduledRecordings = it) }
         }
         player.onLinkRejected = { httpCode -> openFreshLink(httpCode) }
-        player.onConnectionLost = { hadPlayed -> scheduleReconnect(hadPlayed) }
+        player.onConnectionLost = { hadPlayed, refused -> scheduleReconnect(hadPlayed, refused) }
         player.onReady = { reconnect.onPlaying(SystemClock.elapsedRealtime()) }
         val loadedGroups = storage.loadCustomGroups()
         val loadedHiddenCats = storage.loadHiddenCategories()
@@ -282,9 +284,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         when (sec) {
             MainSection.ARCHIVE -> prewarmArchiveCatchupCache()
             MainSection.LIVE_SPORTS -> refreshSportsGuide()
-            MainSection.VOD -> if (_ui.value.vodItems.isEmpty()) loadVod(categoryId = _ui.value.vodCategoryId)
-            MainSection.SERIES -> if (_ui.value.seriesItems.isEmpty()) loadSeries(categoryId = _ui.value.seriesCategoryId)
+            // Loading shows the catalog, but the watch list that was open stays open
+            MainSection.VOD -> if (_ui.value.vodItems.isEmpty()) {
+                val listOpen = _ui.value.vodWatchlistOnly
+                loadVod(categoryId = _ui.value.vodCategoryId)
+                _ui.value = _ui.value.copy(vodWatchlistOnly = listOpen)
+            }
+            MainSection.SERIES -> if (_ui.value.seriesItems.isEmpty()) {
+                val listOpen = _ui.value.seriesWatchlistOnly
+                loadSeries(categoryId = _ui.value.seriesCategoryId)
+                _ui.value = _ui.value.copy(seriesWatchlistOnly = listOpen)
+            }
             MainSection.RECORDINGS -> recorder.refreshFiles()
+            MainSection.SERVERS -> _ui.value.servers.filter { it.connected }.forEach { refreshAccount(it.profile.id) }
             else -> {}
         }
     }

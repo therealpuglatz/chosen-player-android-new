@@ -83,6 +83,9 @@ interface SourceProvider {
     /** Ids that older versions of the app gave to the channels, and the ids they have now. */
     val renamedChannelIds: Map<String, String> get() = emptyMap()
 
+    /** Null when this kind of server does not tell. */
+    suspend fun readAccount(): AccountInfo? = null
+
     suspend fun connect(onProgress: (String) -> Unit = {})
     suspend fun getCategories(mediaType: String): List<CategoryInfo>
     suspend fun getLiveChannels(categoryId: String = "*"): List<ChannelItem>

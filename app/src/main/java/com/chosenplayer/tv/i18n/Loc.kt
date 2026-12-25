@@ -33,7 +33,6 @@ object Loc {
         "No matching archive programs" to "לא נמצאו תוכניות תואמות בארכיון",
         "Your Watchlist is empty" to "רשימת הצפייה ריקה",
         "Long-press OK to add/remove Watchlist" to "לחיצה ארוכה על OK להוספה/הסרה מרשימת הצפייה",
-        "Click OK to resume · Long-press for details" to "לחץ OK להמשך צפייה · לחיצה ארוכה לפרטים",
         "Back to Catalog" to "חזרה לקטלוג",
         "Added to Watchlist" to "נוסף לרשימת הצפייה",
         "Removed from Watchlist" to "הוסר מרשימת הצפייה",
@@ -386,7 +385,25 @@ object Loc {
         "Radio error" to "שגיאת רדיו",
         "Catchup error" to "שגיאה בארכיון",
         "VOD error" to "שגיאה בסרט",
-        "Episode error" to "שגיאה בפרק"
+        "Episode error" to "שגיאה בפרק",
+        "The server refuses to play (458)" to "השרת מסרב לנגן (458)",
+        "The subscription is probably in use on another device" to "כנראה המנוי בשימוש במכשיר אחר",
+        "Trying again soon..." to "מנסה שוב בעוד רגע...",
+        "Account status" to "מצב המנוי",
+        "Connections in use" to "חיבורים תפוסים",
+        "of" to "מתוך",
+        "Hold OK for more options and to remove" to "לחיצה ארוכה על OK לאפשרויות נוספות ולמחיקה",
+        "OK to continue · Hold OK for more options and to remove" to "OK להמשך צפייה · לחיצה ארוכה לאפשרויות נוספות ולמחיקה",
+        "Nothing in the Watchlist matches the search" to "אין ברשימת הצפייה משהו שמתאים לחיפוש",
+        "Next episode" to "הפרק הבא",
+        "Looking for the next episode..." to "מחפש את הפרק הבא...",
+        "This is the last episode" to "זה הפרק האחרון",
+        "The next episode could not be checked" to "לא הצלחתי לבדוק מהו הפרק הבא",
+        "Watch again" to "צפייה חוזרת",
+        "All episodes" to "כל הפרקים",
+        "Remove from Watchlist" to "הסר מרשימת הצפייה",
+        "Remove from Continue Watching" to "הסר מהמשך צפייה",
+        "Removed from Continue Watching" to "הוסר מהמשך צפייה"
     )
 
     fun t(key: String, lang: String): String {

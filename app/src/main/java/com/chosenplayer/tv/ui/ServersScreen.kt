@@ -91,7 +91,8 @@ internal fun ServersWorkspace(vm: AppViewModel, state: AppUiState) {
                                 )
                                 Text(
                                     text = "${st.profile.type.name}  ·  ${Loc.t(st.statusText, lang)}" +
-                                        if (st.expiryText.isNotBlank()) "  ·  ${Loc.t("Expires", lang)}: ${st.expiryText}" else "",
+                                        (if (st.expiryText.isNotBlank()) "  ·  ${Loc.t("Expires", lang)}: ${st.expiryText}" else "") +
+                                        accountText(st.account.takeIf { st.connected }, lang).let { if (it.isEmpty()) "" else "  ·  $it" },
                                     color = if (st.connected) TurqBright else TextSecondary,
                                     fontSize = 13.sp
                                 )

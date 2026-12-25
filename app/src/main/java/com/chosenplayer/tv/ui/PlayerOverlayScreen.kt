@@ -22,6 +22,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +36,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -494,13 +496,27 @@ fun FullscreenControlsOverlay(
                 }
             }
     ) {
-        // Recording badge top-right
+        // Top right in every language: the clock beside the buttons of a movie, and what is being recorded
+        Column(
+            modifier = Modifier.align(AbsoluteAlignment.TopRight).padding(20.dp),
+            horizontalAlignment = AbsoluteAlignment.Right,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+        if (!pState.isLive && showVodOsd) {
+            Text(
+                text = remember(appState.clockMinute) { timeFmt.format(Date()) },
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .background(NavyDeep.copy(alpha = 0.82f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 7.dp)
+            )
+        }
         if (recordingState.isRecording) {
             val mb = String.format(Locale.US, "%.1f MB", recordingState.bytesWritten / (1024.0 * 1024.0))
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(20.dp)
                     .background(DangerRed.copy(alpha = 0.92f), RoundedCornerShape(999.dp))
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -510,6 +526,9 @@ fun FullscreenControlsOverlay(
                 Text("${recordingState.channelName} ($mb)", color = Color.White, fontSize = 13.sp)
             }
         }
+        }
+
+        val note = playerNote(pState, appState.playingAccount, lang)
 
         if (pState.isBuffering) {
             Column(
@@ -518,11 +537,12 @@ fun FullscreenControlsOverlay(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(54.dp))
-                if (pState.isReconnecting) {
+                if (note != null) {
                     Text(
-                        text = Loc.t("Reconnecting...", lang),
+                        text = note,
                         color = Color.White,
                         fontSize = 18.sp,
+                        textAlign = TextAlign.Center,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .background(NavyPanel.copy(alpha = 0.92f), RoundedCornerShape(12.dp))
@@ -543,9 +563,10 @@ fun FullscreenControlsOverlay(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = Loc.t(pState.errorMessage ?: "", lang),
+                    text = note.orEmpty(),
                     color = Color(0xFFFECACA),
                     fontSize = 15.sp,
+                    textAlign = TextAlign.Center,
                     fontWeight = FontWeight.Bold
                 )
                 Text(

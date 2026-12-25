@@ -1,5 +1,6 @@
 package com.chosenplayer.tv
 
+import android.os.SystemClock
 import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.model.*
@@ -378,3 +379,17 @@ internal fun AppViewModel.resolveConnectedServerId(): String? {
     }
     return _ui.value.servers.firstOrNull { it.connected && providers.containsKey(it.profile.id) }?.profile?.id
 }
+
+/** How many connections of the subscription are taken now. Only some servers tell. */
+internal fun AppViewModel.refreshAccount(serverId: String) {
+    val provider = providers[serverId] ?: return
+    val now = SystemClock.elapsedRealtime()
+    if (now - (accountAskedAtMs[serverId] ?: -ACCOUNT_AGE_MS) < ACCOUNT_AGE_MS) return
+    accountAskedAtMs[serverId] = now
+    viewModelScope.launch {
+        val account = runCatching { provider.readAccount() }.getOrNull() ?: return@launch
+        updateServerState(serverId) { it.copy(account = account) }
+    }
+}
+
+private const val ACCOUNT_AGE_MS = 4_000L

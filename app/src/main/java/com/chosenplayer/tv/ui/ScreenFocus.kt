@@ -68,6 +68,8 @@ class ScreenFocus {
         again()
     }
 
+    internal val lastKeyHere: String? get() = last[section]
+
     internal fun startSettingsAt(key: String) { last[MainSection.SETTINGS] = key }
 
     internal fun again() { requests++ }
@@ -137,6 +139,20 @@ fun RevealLast(indexOf: (String) -> Int, scrollTo: suspend (Int) -> Unit) {
         focus.reveal = reveal
         onDispose { if (focus.reveal === reveal) focus.reveal = null }
     }
+}
+
+/** When the marked item of a row or grid is removed, the one that takes its place is marked. */
+@Composable
+fun MarkNeighborOfRemoved(keys: List<String>) {
+    val focus = LocalScreenFocus.current ?: return
+    val seen = remember { arrayOf(keys) }
+    val neighbor = remember(keys) {
+        // Asked here, while the removed item is still marked
+        val at = seen[0].indexOf(focus.lastKeyHere)
+        seen[0] = keys
+        if (at >= 0 && keys.isNotEmpty() && focus.lastKeyHere !in keys) keys[at.coerceAtMost(keys.lastIndex)] else null
+    }
+    LaunchedEffect(neighbor) { if (neighbor != null) focus.jumpTo(neighbor) }
 }
 
 /** An arrow to the side leads to [target] of this group, and not to whatever happens to be at the same height. */

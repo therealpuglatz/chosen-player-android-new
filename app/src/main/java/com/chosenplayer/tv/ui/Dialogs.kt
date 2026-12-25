@@ -552,7 +552,7 @@ fun SeriesDetailsDialog(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (latestProgress != null && onResumeLatest != null && latestProgress.positionMs > 10_000L) {
+                            if (latestProgress != null && onResumeLatest != null && latestProgress.positionMs > 10_000L && !latestProgress.isFinishedEpisode) {
                                 val sec = latestProgress.positionMs / 1000L
                                 val h = sec / 3600L
                                 val m = (sec % 3600L) / 60L
@@ -669,7 +669,7 @@ fun SeriesDetailsDialog(
                                 val altKey = "${ep.serverId}|ep|${series.id}|${ep.seasonNumber}|${ep.episodeNumber}"
                                 val isWatched = epKey in watchedEpisodes || altKey in watchedEpisodes
                                 val epProg = watchProgress[epKey] ?: watchProgress[altKey]
-                                val hasResume = epProg != null && epProg.positionMs > 10_000L
+                                val hasResume = epProg != null && epProg.positionMs > 10_000L && !epProg.isFinishedEpisode
                                 TvFocusCard(
                                     onClick = { onPlayEpisode(ep) },
                                     onLongClick = if (hasResume) { { onPlayEpisodeFromStart(ep) } } else null,

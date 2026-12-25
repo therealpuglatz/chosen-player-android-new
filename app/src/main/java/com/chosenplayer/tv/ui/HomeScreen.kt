@@ -44,6 +44,8 @@ internal fun HomeWorkspace(vm: AppViewModel, state: AppUiState) {
             .sortedByDescending { it.updatedAtMs }
             .take(12)
     }
+    MarkNeighborOfRemoved(continueItems.map { "cw_${it.mediaKey}" })
+    MarkNeighborOfRemoved(state.watchlist.take(14).map { "wl_${it.mediaKey}" })
     val favorites = remember(state.favorites, channelsByKey) { state.favorites.mapNotNull { channelsByKey[it] }.take(14) }
     val recent = remember(state.recentChannelKeys, channelsByKey) { state.recentChannelKeys.mapNotNull { channelsByKey[it] }.take(14) }
 
@@ -86,7 +88,7 @@ internal fun HomeWorkspace(vm: AppViewModel, state: AppUiState) {
 
         if (continueItems.isNotEmpty()) {
             item(key = "home_cw") {
-                HomeShelf(Icons.Default.PlayArrow, Loc.t("Continue Watching", lang)) {
+                HomeShelf(Icons.Default.PlayArrow, Loc.t("Continue Watching", lang), Loc.t("Hold OK for more options and to remove", lang)) {
                     itemsIndexed(continueItems, key = { idx, e -> "hcw_${idx}_${e.mediaKey}" }) { _, entry ->
                         PosterCard(
                             posterUrl = entry.posterUrl,
@@ -95,6 +97,7 @@ internal fun HomeWorkspace(vm: AppViewModel, state: AppUiState) {
                             isSeries = entry.mediaType == "episode",
                             progress = entry.progressFraction,
                             modifier = Modifier.focusSpot("cw_${entry.mediaKey}"),
+                            onLongClick = { vm.openContinueMenu(entry) },
                             onClick = { vm.resumeFromEntry(entry) }
                         )
                     }
@@ -128,7 +131,7 @@ internal fun HomeWorkspace(vm: AppViewModel, state: AppUiState) {
 
         if (state.watchlist.isNotEmpty()) {
             item(key = "home_watchlist") {
-                HomeShelf(Icons.Default.Bookmark, Loc.t("Watchlist", lang)) {
+                HomeShelf(Icons.Default.Bookmark, Loc.t("Watchlist", lang), Loc.t("Hold OK for more options and to remove", lang)) {
                     itemsIndexed(state.watchlist.take(14), key = { idx, w -> "hwl_${idx}_${w.mediaKey}" }) { _, wl ->
                         PosterCard(
                             posterUrl = wl.posterUrl,
@@ -137,6 +140,7 @@ internal fun HomeWorkspace(vm: AppViewModel, state: AppUiState) {
                             isSeries = wl.mediaType == "series",
                             progress = null,
                             modifier = Modifier.focusSpot("wl_${wl.mediaKey}"),
+                            onLongClick = { vm.openWatchMenu(wl) },
                             onClick = { if (wl.mediaType == "series") vm.openWatchlistSeries(wl) else vm.openWatchlistVod(wl) }
                         )
                     }
@@ -204,11 +208,12 @@ private fun HomeWithoutServer(vm: AppViewModel, state: AppUiState) {
 }
 
 @Composable
-private fun HomeShelf(icon: ImageVector, title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+private fun HomeShelf(icon: ImageVector, title: String, hint: String = "", content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Icon(icon, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(19.dp))
             Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+            if (hint.isNotEmpty()) Text(hint, color = TextMuted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
         }
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -226,9 +231,10 @@ private fun PosterCard(
     isSeries: Boolean,
     progress: Float?,
     modifier: Modifier,
+    onLongClick: () -> Unit,
     onClick: () -> Unit
 ) {
-    TvFocusCard(onClick = onClick, modifier = modifier.width(118.dp)) {
+    TvFocusCard(onClick = onClick, onLongClick = onLongClick, modifier = modifier.width(118.dp)) {
         Column {
             Box(modifier = Modifier.fillMaxWidth().height(150.dp).background(NavyDeep), contentAlignment = Alignment.Center) {
                 Icon(

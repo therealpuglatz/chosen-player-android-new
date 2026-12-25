@@ -30,6 +30,26 @@ data class SportsGuideRow(
     val sourceLabel: String
 )
 
+/** What can be done with a movie or a series of the watch list, or with an item of "continue watching". */
+data class WatchMenu(
+    val title: String,
+    val posterUrl: String,
+    val movie: VodItem? = null,
+    val series: SeriesItem? = null,
+    val progress: WatchProgressEntry? = null,
+    val fromHome: Boolean = false,
+    val online: Boolean = true,
+    val nextEpisode: EpisodeItem? = null,
+    val nextNote: String = "", // a key of Loc, while there is no next episode to offer
+    val playNextWhenFound: Boolean = false
+) {
+    val lookingForNext: Boolean get() = nextNote == LOOKING_FOR_NEXT
+
+    companion object {
+        const val LOOKING_FOR_NEXT = "Looking for the next episode..."
+    }
+}
+
 data class AppUiState(
     val showSplash: Boolean = true,
     val showExitDialog: Boolean = false,
@@ -51,6 +71,7 @@ data class AppUiState(
     val watchProgress: Map<String, WatchProgressEntry> = emptyMap(),
     val watchedEpisodes: Set<String> = emptySet(),
     val watchlist: List<WatchlistEntry> = emptyList(),
+    val watchMenu: WatchMenu? = null,
     val sleepTimerEndMs: Long = 0L,
     val sleepTimerRemainingMin: Int = 0,
     // v2.1 EPG Grid, Manual Assign EPG, Scheduled Recordings & Reminders
@@ -160,5 +181,6 @@ data class AppUiState(
 ) {
     val liveWideEpgMode: Boolean get() = !appSettings.liveAsList
     val sidebarPinned: Boolean get() = appSettings.menuAlwaysOpen
+    val playingAccount: AccountInfo? get() = nowPlaying?.let { p -> servers.firstOrNull { it.profile.id == p.serverId }?.account }
     val playingChannel: ChannelItem? get() = (nowPlaying as? NowPlaying.Live)?.channel
 }

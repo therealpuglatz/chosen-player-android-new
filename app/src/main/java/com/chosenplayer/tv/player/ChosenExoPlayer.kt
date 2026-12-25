@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -99,6 +100,8 @@ data class PlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val isReconnecting: Boolean = false,
+    /** The server answers again and again that it will not play, and the app keeps trying slowly. */
+    val isRefused: Boolean = false,
     val errorMessage: String? = null,
     val resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
     val quality: StreamQualityInfo = StreamQualityInfo(),
@@ -113,6 +116,9 @@ class ChosenExoPlayer(private val context: Context) {
         private const val UA_VLC = "VLC/3.0.20 LibVLC/3.0.20"
         private const val UA_LAVF = "Lavf/60.16.100"
         const val CONNECTION_LOST = "The connection was lost"
+        /** Not a standard code. Providers mostly send it when all the connections of the subscription are taken. */
+        const val HTTP_REFUSED = 458
+        const val SERVER_REFUSED = "The server refuses to play (458)"
         private const val START_TIMEOUT_MS = 8_000L
         private const val RESTART_TIMEOUT_MS = 15_000L
         private const val LIVE_FREEZE_MS = 12_000L
@@ -296,7 +302,11 @@ class ChosenExoPlayer(private val context: Context) {
     private val bufferControl = BufferControl()
 
     private val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
-        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
+        .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(2) {
+            // Asking again at once only keeps the subscription busy: the app decides when to try
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+                if (httpCodeOf(loadErrorInfo.exception) == HTTP_REFUSED) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+        })
 
     private val trackSelector = DefaultTrackSelector(context)
 
@@ -325,8 +335,8 @@ class ChosenExoPlayer(private val context: Context) {
     /** The server refused the address. Returns true when the app will bring a new one. */
     var onLinkRejected: ((Int?) -> Boolean)? = null
 
-    /** The stream stopped, "true" when it had already played. Returns true when the app will start it again. */
-    var onConnectionLost: ((Boolean) -> Boolean)? = null
+    /** The stream stopped. Returns true when the app will start it again. */
+    var onConnectionLost: ((hadPlayed: Boolean, refused: Boolean) -> Boolean)? = null
     var onReady: (() -> Unit)? = null
 
     private var currentHeaders: Map<String, String> = emptyMap()
@@ -335,6 +345,7 @@ class ChosenExoPlayer(private val context: Context) {
     private var currentSubtitleLang: String = "he"
     private var currentStartPosMs: Long = 0L
     private var retryStage: Int = 0
+    private var refusals: Int = 0
     private var waitingForApp: Boolean = false
 
     /** The stream that is open now has already reached a picture. */
@@ -385,7 +396,7 @@ class ChosenExoPlayer(private val context: Context) {
     /** The app is preparing the next connection. */
     fun showWaiting(reconnecting: Boolean = hasPlayed) {
         waitingForApp = true
-        _state.value = _state.value.copy(isBuffering = true, isPlaying = false, isReconnecting = reconnecting, errorMessage = null)
+        _state.value = _state.value.copy(isBuffering = true, isPlaying = false, isReconnecting = reconnecting, isRefused = refusals >= 2, errorMessage = null)
     }
 
     private fun askForFreshLink(httpCode: Int?): Boolean {
@@ -396,13 +407,13 @@ class ChosenExoPlayer(private val context: Context) {
         return false
     }
 
-    private fun askForReconnect(): Boolean {
+    private fun askForReconnect(refused: Boolean = false): Boolean {
         if (!isHttp) return false
         cancelStallWatchdog()
         // Close the dead connection now: many servers allow only one at a time
         exoPlayer.stop()
         showWaiting()
-        if (onConnectionLost?.invoke(hasPlayed) == true) return true
+        if (onConnectionLost?.invoke(hasPlayed, refused) == true) return true
         waitingForApp = false
         return false
     }
@@ -422,10 +433,11 @@ class ChosenExoPlayer(private val context: Context) {
                         if (!hasPicture) {
                             hasPicture = true
                             hasPlayed = true
+                            refusals = 0
                             liveItemIsFile = _state.value.isLive && dur > 0L && !exoPlayer.isCurrentMediaItemLive
                         }
-                        if (_state.value.errorMessage != null || _state.value.isReconnecting) {
-                            _state.value = _state.value.copy(errorMessage = null, isReconnecting = false)
+                        if (_state.value.errorMessage != null || _state.value.isReconnecting || _state.value.isRefused) {
+                            _state.value = _state.value.copy(errorMessage = null, isReconnecting = false, isRefused = false)
                         }
                         onReady?.invoke()
                     }
@@ -468,7 +480,12 @@ class ChosenExoPlayer(private val context: Context) {
 
             override fun onPlayerError(error: PlaybackException) {
                 cancelStallWatchdog()
-                val httpCode = extractHttpResponseCode(error)
+                val httpCode = httpCodeOf(error.cause)
+                if (httpCode == HTTP_REFUSED) {
+                    refusals++
+                    if (!askForReconnect(refused = true)) showError(SERVER_REFUSED)
+                    return
+                }
                 val rejected = httpCode in listOf(401, 403, 404, 405)
                 val connectionProblem = isConnectionProblem(error, httpCode)
                 if (hasPlayed) {
@@ -518,8 +535,8 @@ class ChosenExoPlayer(private val context: Context) {
         trackSelector.parameters = trackSelector.buildUponParameters().setTunnelingEnabled(settings.enableTunneling).build()
     }
 
-    private fun extractHttpResponseCode(error: PlaybackException): Int? {
-        var cur: Throwable? = error.cause
+    private fun httpCodeOf(error: Throwable?): Int? {
+        var cur: Throwable? = error
         var depth = 0
         while (cur != null && depth < 6) {
             if (cur is HttpDataSource.InvalidResponseCodeException) {
@@ -616,6 +633,7 @@ class ChosenExoPlayer(private val context: Context) {
         currentSubtitleFile = null
         currentStartPosMs = startPositionMs
         retryStage = 0
+        refusals = 0
         hasPicture = false
         hasPlayed = false
         liveItemIsFile = false
@@ -627,6 +645,7 @@ class ChosenExoPlayer(private val context: Context) {
             isPlaying = false,
             isBuffering = true,
             isReconnecting = false,
+            isRefused = false,
             errorMessage = null,
             quality = StreamQualityInfo(),
             audioTracks = emptyList(),
@@ -643,6 +662,7 @@ class ChosenExoPlayer(private val context: Context) {
             isBuffering = false,
             isPlaying = false,
             isReconnecting = false,
+            isRefused = false,
             errorMessage = message
         )
     }
@@ -673,7 +693,8 @@ class ChosenExoPlayer(private val context: Context) {
         currentHeaders = headers
         currentUserAgent = customUserAgent.trim()
         currentStartPosMs = startPositionMs
-        if (!hasPlayed) retryStage = 0
+        // After a refusal also the way of asking changes, in case that is what the server does not like
+        if (!hasPlayed) retryStage = refusals % 3
         launch(profileFor(retryStage) ?: profileFor(0)!!)
     }
 
@@ -753,7 +774,7 @@ class ChosenExoPlayer(private val context: Context) {
         currentUrl = ""
         retryStage = 0
         _progress.value = PlayerProgress(0L, 0L)
-        _state.value = _state.value.copy(isPlaying = false, isBuffering = false, isReconnecting = false, errorMessage = null)
+        _state.value = _state.value.copy(isPlaying = false, isBuffering = false, isReconnecting = false, isRefused = false, errorMessage = null)
     }
 
     /** Closes the connection while the app is hidden. [resumePositionMs] stays valid for opening the item again. */
@@ -762,7 +783,7 @@ class ChosenExoPlayer(private val context: Context) {
         cancelStallWatchdog()
         waitingForApp = false
         exoPlayer.stop()
-        _state.value = _state.value.copy(isPlaying = false, isBuffering = false, isReconnecting = false)
+        _state.value = _state.value.copy(isPlaying = false, isBuffering = false, isReconnecting = false, isRefused = false)
     }
 
     fun setResizeMode(mode: Int) {

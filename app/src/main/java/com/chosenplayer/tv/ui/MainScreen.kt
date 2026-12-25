@@ -21,6 +21,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -199,15 +200,16 @@ fun ChosenPlayerAppRoot(
                 },
                 contentAlignment = Alignment.Center
             ) {
-                val note = pState.errorMessage ?: if (pState.isReconnecting) "Reconnecting..." else null
+                val note = playerNote(pState, state.playingAccount, lang)
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (pState.isBuffering) CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(28.dp))
                     if (note != null) {
                         Text(
-                            text = Loc.t(note, lang),
+                            text = note,
                             color = Color.White,
                             fontSize = 13.sp,
-                            maxLines = 3,
+                            textAlign = TextAlign.Center,
+                            maxLines = 5,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .background(NavyPanel.copy(alpha = 0.92f), RoundedCornerShape(8.dp))
@@ -323,6 +325,8 @@ fun ChosenPlayerAppRoot(
             onDismiss = { vm.cancelDelete() }
         )
     }
+
+    state.watchMenu?.let { menu -> WatchMenuDialog(vm, menu, lang) }
 
     // VOD IMDb Movie Details Modal
     val vodDetails = state.vodDetailsItem

@@ -91,9 +91,10 @@ internal fun AppViewModel.playLink(target: NowPlaying, link: Pair<String, Map<St
 }
 
 /** Opens the current item again after a pause. Returns false when it is time to tell the viewer. */
-internal fun AppViewModel.scheduleReconnect(hadPlayed: Boolean): Boolean {
+internal fun AppViewModel.scheduleReconnect(hadPlayed: Boolean, refused: Boolean = false): Boolean {
     val target = _ui.value.nowPlaying ?: return false
     if (target is NowPlaying.Recording) return false
+    if (refused) refreshAccount(target.serverId)
     if (!appVisible) {
         reopenOnReturn = true
         return true
@@ -102,7 +103,7 @@ internal fun AppViewModel.scheduleReconnect(hadPlayed: Boolean): Boolean {
     val rec = recorder.active.value
     val besideRecording = rec.isRecording && !player.isBeingRecorded && rec.channelKey.startsWith("${target.serverId}|")
     if (besideRecording && ++reconnectsBesideRecording > 2) return false
-    val waitMs = reconnect.nextDelayMs(SystemClock.elapsedRealtime(), hadPlayed) ?: return false
+    val waitMs = reconnect.nextDelayMs(SystemClock.elapsedRealtime(), hadPlayed, refused) ?: return false
     freshLinkTried = false
     openStream(target, waitMs)
     return true

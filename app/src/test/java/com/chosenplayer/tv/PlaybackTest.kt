@@ -48,6 +48,7 @@ class FakeServer {
     val hits = CopyOnWriteArrayList<Hit>()
     @Volatile var down = false            // refuses everything by closing the socket
     @Volatile var code = mapOf<String, Int>()
+    @Volatile var bodies = mapOf<String, String>()   // answers by the beginning of the path
     @Volatile var freeze = false          // keeps connections open without data
     @Volatile var liveSeconds = Double.MAX_VALUE  // closes a broadcast cleanly after that much material
     private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
@@ -71,6 +72,7 @@ class FakeServer {
         try {
             if (down) return
             code[path]?.let { out.write("HTTP/1.1 $it X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return }
+            bodies.entries.firstOrNull { path.startsWith(it.key) }?.let { val b = it.value.toByteArray(); out.write("HTTP/1.1 200 OK\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(b); out.flush(); return }
             when {
                 path == "/list.m3u" -> {
                     val body = buildString {

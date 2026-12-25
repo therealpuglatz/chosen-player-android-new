@@ -21,7 +21,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.chosenplayer.tv.*
 import com.chosenplayer.tv.i18n.Loc
+import com.chosenplayer.tv.model.AccountInfo
 import com.chosenplayer.tv.model.ChannelItem
+import com.chosenplayer.tv.player.ChosenExoPlayer
+import com.chosenplayer.tv.player.PlayerUiState
 import com.chosenplayer.tv.ui.components.TvActionButton
 import com.chosenplayer.tv.ui.components.TvFocusCardStateful
 import com.chosenplayer.tv.ui.components.TvMarqueeText
@@ -48,6 +51,27 @@ internal fun formatCleanRating(raw: String): String {
 
 /** Keeps a name in one piece: "HD" at its end would otherwise move to the other side of the hour that follows. */
 internal fun isolated(name: String): String = "\u2068$name\u2069"
+
+/** What the viewer has to know about a stream that does not play. Null while there is nothing to tell. */
+internal fun playerNote(player: PlayerUiState, account: AccountInfo?, lang: String): String? = when {
+    player.errorMessage == ChosenExoPlayer.SERVER_REFUSED -> refusedText(account, lang)
+    player.errorMessage != null -> Loc.t(player.errorMessage, lang)
+    player.isRefused -> refusedText(account, lang) + "\n" + Loc.t("Trying again soon...", lang)
+    player.isReconnecting -> Loc.t("Reconnecting...", lang)
+    else -> null
+}
+
+private fun refusedText(account: AccountInfo?, lang: String): String = listOfNotNull(
+    Loc.t(ChosenExoPlayer.SERVER_REFUSED, lang),
+    // Only a guess, so it is not said when the server itself tells something else
+    Loc.t("The subscription is probably in use on another device", lang).takeIf { account == null || (account.isActive && !account.hasFreeConnection) },
+    accountText(account, lang).ifEmpty { null }
+).joinToString("\n")
+
+internal fun accountText(account: AccountInfo?, lang: String): String = listOfNotNull(
+    account?.takeIf { !it.isActive }?.let { "${Loc.t("Account status", lang)}: ${it.status}" },
+    account?.takeIf { it.maxConnections != null }?.let { "${Loc.t("Connections in use", lang)}: ${it.activeConnections} ${Loc.t("of", lang)} ${it.maxConnections}" }
+).joinToString("  ·  ")
 
 /** The picture of a channel, or a small sign while there is none. */
 @Composable

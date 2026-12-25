@@ -85,7 +85,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                     onClick = { vm.onSeriesSearchQueryChanged("") }
                 )
             }
-            val serWlCount = remember(state.watchlist, state.watchProgress) { vm.getUnifiedSeriesWatchlist().size }
+            val serWlCount = remember(state.watchlist, state.watchProgress) { vm.getWatchlist().size }
             TvActionButton(
                 text = if (serWlCount > 0) "★ ${Loc.t("Watchlist", lang)} ($serWlCount)" else "★ ${Loc.t("Watchlist", lang)}",
                 accentColor = if (state.seriesWatchlistOnly) RoyalGold else NavySurface,
@@ -191,148 +191,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.seriesWatchlistOnly) {
-                if (seriesWatchlist.isEmpty()) {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("★ ${Loc.t("Your Watchlist is empty", lang)}", color = TextMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        TvActionButton(
-                            text = Loc.t("Back to Catalog", lang),
-                            accentColor = TurqAccent,
-                            modifier = Modifier.focusSpot("empty", start = true),
-                            onClick = { vm.toggleSeriesWatchlistMode() }
-                        )
-                    }
-                } else {
-                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "★ ${Loc.t("Watchlist", lang)} (${seriesWatchlist.size})",
-                                color = RoyalGoldLight,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = Loc.t("Click OK to resume · Long-press for details", lang),
-                                color = TextMuted,
-                                fontSize = 12.sp
-                            )
-                        }
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 148.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        ) {
-                            itemsIndexed(seriesWatchlist, key = { idx, wl -> "swlg_${idx}_${wl.mediaKey}" }) { idx, wl ->
-                                val latest = remember(state.watchProgress, wl.mediaKey) {
-                                    vm.getSeriesLatestProgress(wl.serverId, wl.itemId)
-                                }
-                                val cleanYear = formatCleanYear(wl.year)
-                                val cleanRating = formatCleanRating(wl.rating)
-                                TvFocusCard(
-                                    onClick = { vm.openWatchlistSeries(wl, forceDetails = false) },
-                                    onLongClick = { vm.openWatchlistSeries(wl, forceDetails = true) },
-                                    modifier = Modifier.fillMaxWidth().focusSpot("w_${wl.mediaKey}", start = idx == 0)
-                                ) {
-                                    Column {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(164.dp)
-                                                .background(NavyDeep),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (wl.posterUrl.isBlank()) {
-                                                Icon(Icons.Default.Tv, contentDescription = null, tint = TextMuted.copy(alpha = 0.45f), modifier = Modifier.size(40.dp))
-                                            } else {
-                                                AsyncImage(
-                                                    model = wl.posterUrl,
-                                                    contentDescription = wl.title,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            }
-                                            if (cleanYear.isNotEmpty()) {
-                                                Text(
-                                                    text = cleanYear,
-                                                    color = Color.White,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopStart)
-                                                        .padding(5.dp)
-                                                        .background(Color.Black.copy(alpha = 0.74f), RoundedCornerShape(6.dp))
-                                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                            Text(
-                                                text = if (cleanRating.isNotEmpty()) "★ $cleanRating" else "★",
-                                                color = RoyalGoldLight,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(5.dp)
-                                                    .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(6.dp))
-                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
-                                            )
-                                            if (latest != null && latest.positionMs > 10_000L) {
-                                                val sec = latest.positionMs / 1000L
-                                                val m = sec / 60L
-                                                val s = sec % 60L
-                                                Text(
-                                                    text = "▶ S%02dE%02d · %d:%02d".format(latest.seasonNumber, latest.episodeNumber, m, s),
-                                                    color = NavyDeep,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Black,
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomStart)
-                                                        .padding(start = 5.dp, bottom = 9.dp)
-                                                        .background(RoyalGold, RoundedCornerShape(5.dp))
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                                LinearProgressIndicator(
-                                                    progress = { latest.progressFraction },
-                                                    color = RoyalGold,
-                                                    trackColor = Color.Black.copy(alpha = 0.65f),
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomCenter)
-                                                        .fillMaxWidth()
-                                                        .height(4.dp)
-                                                )
-                                            }
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(44.dp)
-                                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                                            contentAlignment = Alignment.CenterStart
-                                        ) {
-                                            Text(
-                                                text = wl.title,
-                                                color = Color.White,
-                                                fontSize = 13.sp,
-                                                lineHeight = 15.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                WatchlistGrid(vm, state, state.seriesSearchQuery) { vm.toggleSeriesWatchlistMode() }
             } else if (state.seriesLoading) {
                 CircularProgressIndicator(color = RoyalGold, modifier = Modifier.align(Alignment.Center))
             } else if (state.seriesItems.isEmpty()) {
@@ -373,11 +232,13 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                     val latest = vm.getSeriesLatestProgress(wl.serverId, wl.itemId)
                                     TvFocusCard(
                                         onClick = { vm.openWatchlistSeries(wl, forceDetails = false) },
-                                        onLongClick = { vm.openWatchlistSeries(wl, forceDetails = true) },
+                                        onLongClick = { vm.openWatchMenu(wl) },
                                         modifier = Modifier.width(205.dp).focusSpot("sh_${wl.mediaKey}")
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            val tagTxt = if (latest != null && latest.positionMs > 10_000L) {
+                                            val tagTxt = if (latest?.isFinishedEpisode == true) {
+                                                "✓ S%02dE%02d".format(latest.seasonNumber, latest.episodeNumber)
+                                            } else if (latest != null && latest.positionMs > 10_000L) {
                                                 "▶ S%02dE%02d · %d:%02d".format(latest.seasonNumber, latest.episodeNumber, latest.positionMs / 60_000L, (latest.positionMs / 1000L) % 60L)
                                             } else "★ ${Loc.t("Watchlist", lang)}"
                                             Text(tagTxt, color = if (latest != null) RoyalGoldLight else TurqBright, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)

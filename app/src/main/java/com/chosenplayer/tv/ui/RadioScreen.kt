@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -218,12 +219,9 @@ internal fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                 Spacer(modifier = Modifier.height(16.dp))
                 if (playing != null) {
                     Text(
-                        text = when {
-                            pState.errorMessage != null -> Loc.t(pState.errorMessage ?: "", lang)
-                            pState.isReconnecting -> Loc.t("Reconnecting...", lang)
-                            pState.isBuffering -> Loc.t("Loading...", lang)
-                            else -> "● ${Loc.t("Now Playing", lang)}"
-                        },
+                        text = playerNote(pState, state.playingAccount, lang)
+                            ?: if (pState.isBuffering) Loc.t("Loading...", lang) else "● ${Loc.t("Now Playing", lang)}",
+                        textAlign = TextAlign.Center,
                         color = TurqBright,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold

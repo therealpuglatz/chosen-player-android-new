@@ -24,6 +24,12 @@ data class ServerProfile(
     val customUserAgent: String = ""
 )
 
+/** What the server tells about the subscription. The numbers are null when it does not tell them, or when there is no limit. */
+data class AccountInfo(val status: String = "", val activeConnections: Int? = null, val maxConnections: Int? = null) {
+    val isActive: Boolean get() = status.isBlank() || status.equals("Active", ignoreCase = true)
+    val hasFreeConnection: Boolean get() = activeConnections != null && maxConnections != null && activeConnections < maxConnections
+}
+
 data class RuntimeServerState(
     val profile: ServerProfile,
     val connected: Boolean = false,
@@ -31,6 +37,7 @@ data class RuntimeServerState(
     val connectProgress: Float = 0f,
     val statusText: String = "",
     val expiryText: String = "",
+    val account: AccountInfo? = null,
     val liveCategories: List<CategoryInfo> = emptyList(),
     val liveChannels: List<ChannelItem> = emptyList(),
     val radioCategories: List<CategoryInfo> = emptyList(),
@@ -236,6 +243,13 @@ data class WatchProgressEntry(
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    /** Kept after the end, so the list still shows where the viewer is in the series. */
+    val isFinishedEpisode: Boolean get() = mediaType == "episode" && progressFraction >= EPISODE_FINISHED_AT
+
+    companion object {
+        const val EPISODE_FINISHED_AT = 0.90f
+    }
 }
 
 @Serializable

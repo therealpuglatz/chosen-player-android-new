@@ -489,7 +489,7 @@ fun AppViewModel.playEpisode(series: SeriesItem, ep: EpisodeItem, startPositionM
     val altEpKey = "${ep.serverId}|ep|${series.id}|${ep.seasonNumber}|${ep.episodeNumber}"
     val resumeMs = when {
         startPositionMs >= 0L -> startPositionMs
-        else -> _ui.value.watchProgress[epKey]?.positionMs ?: _ui.value.watchProgress[altEpKey]?.positionMs ?: 0L
+        else -> (_ui.value.watchProgress[epKey] ?: _ui.value.watchProgress[altEpKey])?.takeIf { !it.isFinishedEpisode }?.positionMs ?: 0L
     }
     startPlaying(NowPlaying.Episode(series, ep), resumeMs)
     _ui.value = _ui.value.copy(

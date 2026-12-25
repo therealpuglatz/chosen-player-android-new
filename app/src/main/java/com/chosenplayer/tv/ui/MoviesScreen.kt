@@ -85,7 +85,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                     onClick = { vm.onVodSearchQueryChanged("") }
                 )
             }
-            val vodWlCount = remember(state.watchlist, state.watchProgress) { vm.getUnifiedVodWatchlist().size }
+            val vodWlCount = remember(state.watchlist, state.watchProgress) { vm.getWatchlist().size }
             TvActionButton(
                 text = if (vodWlCount > 0) "★ ${Loc.t("Watchlist", lang)} ($vodWlCount)" else "★ ${Loc.t("Watchlist", lang)}",
                 accentColor = if (state.vodWatchlistOnly) RoyalGold else NavySurface,
@@ -192,149 +192,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.vodWatchlistOnly) {
-                if (vodWatchlist.isEmpty()) {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text("★ ${Loc.t("Your Watchlist is empty", lang)}", color = TextMuted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        TvActionButton(
-                            text = Loc.t("Back to Catalog", lang),
-                            accentColor = TurqAccent,
-                            modifier = Modifier.focusSpot("empty", start = true),
-                            onClick = { vm.toggleVodWatchlistMode() }
-                        )
-                    }
-                } else {
-                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "★ ${Loc.t("Watchlist", lang)} (${vodWatchlist.size})",
-                                color = RoyalGoldLight,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = Loc.t("Click OK to resume · Long-press for details", lang),
-                                color = TextMuted,
-                                fontSize = 12.sp
-                            )
-                        }
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 148.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        ) {
-                            itemsIndexed(vodWatchlist, key = { idx, wl -> "vwlg_${idx}_${wl.mediaKey}" }) { idx, wl ->
-                                val prog = state.watchProgress[wl.mediaKey]
-                                val hasResume = prog != null && prog.positionMs > 10_000L
-                                val cleanYear = formatCleanYear(wl.year)
-                                val cleanRating = formatCleanRating(wl.rating)
-                                TvFocusCard(
-                                    onClick = { vm.openWatchlistVod(wl, forceDetails = false) },
-                                    onLongClick = { vm.openWatchlistVod(wl, forceDetails = true) },
-                                    modifier = Modifier.fillMaxWidth().focusSpot("w_${wl.mediaKey}", start = idx == 0)
-                                ) {
-                                    Column {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(164.dp)
-                                                .background(NavyDeep),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (wl.posterUrl.isBlank()) {
-                                                Icon(Icons.Default.Movie, contentDescription = null, tint = TextMuted.copy(alpha = 0.45f), modifier = Modifier.size(40.dp))
-                                            } else {
-                                                AsyncImage(
-                                                    model = wl.posterUrl,
-                                                    contentDescription = wl.title,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            }
-                                            if (cleanYear.isNotEmpty()) {
-                                                Text(
-                                                    text = cleanYear,
-                                                    color = Color.White,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopStart)
-                                                        .padding(5.dp)
-                                                        .background(Color.Black.copy(alpha = 0.74f), RoundedCornerShape(6.dp))
-                                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                            Text(
-                                                text = if (cleanRating.isNotEmpty()) "★ $cleanRating" else "★",
-                                                color = RoyalGoldLight,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(5.dp)
-                                                    .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(6.dp))
-                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
-                                            )
-                                            if (hasResume && prog != null) {
-                                                val sec = prog.positionMs / 1000L
-                                                val h = sec / 3600L
-                                                val m = (sec % 3600L) / 60L
-                                                val s = sec % 60L
-                                                val clk = if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
-                                                Text(
-                                                    text = "▶ $clk",
-                                                    color = NavyDeep,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Black,
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomStart)
-                                                        .padding(start = 5.dp, bottom = 9.dp)
-                                                        .background(RoyalGold, RoundedCornerShape(5.dp))
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                                LinearProgressIndicator(
-                                                    progress = { prog.progressFraction },
-                                                    color = RoyalGold,
-                                                    trackColor = Color.Black.copy(alpha = 0.65f),
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomCenter)
-                                                        .fillMaxWidth()
-                                                        .height(4.dp)
-                                                )
-                                            }
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(44.dp)
-                                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                                            contentAlignment = Alignment.CenterStart
-                                        ) {
-                                            Text(
-                                                text = wl.title,
-                                                color = Color.White,
-                                                fontSize = 13.sp,
-                                                lineHeight = 15.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                WatchlistGrid(vm, state, state.vodSearchQuery) { vm.toggleVodWatchlistMode() }
             } else if (state.vodLoading) {
                 CircularProgressIndicator(color = RoyalGold, modifier = Modifier.align(Alignment.Center))
             } else if (state.vodItems.isEmpty()) {
@@ -374,6 +232,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                 itemsIndexed(continueVod, key = { idx, e -> "cw_${idx}_${e.mediaKey}" }) { _, entry ->
                                     TvFocusCard(
                                         onClick = { vm.resumeFromEntry(entry) },
+                                        onLongClick = { vm.openContinueMenu(entry) },
                                         modifier = Modifier.width(205.dp).focusSpot("cw_${entry.mediaKey}")
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -392,7 +251,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                     val wlProg = state.watchProgress[wl.mediaKey]
                                     TvFocusCard(
                                         onClick = { vm.openWatchlistVod(wl, forceDetails = false) },
-                                        onLongClick = { vm.openWatchlistVod(wl, forceDetails = true) },
+                                        onLongClick = { vm.openWatchMenu(wl) },
                                         modifier = Modifier.width(195.dp).focusSpot("sh_${wl.mediaKey}")
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

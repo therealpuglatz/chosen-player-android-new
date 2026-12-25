@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -68,6 +69,9 @@ internal fun NavigationSidebar(
     }
 
     val selectedItem = remember { FocusRequester() }
+    // The arrows go round: down from the last entry to the first one, and up from the first to the last
+    val firstItem = remember { FocusRequester() }
+    val lastItem = remember { FocusRequester() }
     val isCollapsed = !expanded
     val targetWidth = when {
         isCollapsed -> 64.dp
@@ -161,7 +165,11 @@ internal fun NavigationSidebar(
                 selected = selected,
                 badge = badge,
                 collapsed = isCollapsed,
-                modifier = if (selected) Modifier.focusRequester(selectedItem) else Modifier,
+                modifier = when (section) {
+                    MainSection.HOME -> Modifier.focusRequester(firstItem).focusProperties { up = lastItem }
+                    MainSection.SETTINGS -> Modifier.focusRequester(lastItem).focusProperties { down = firstItem }
+                    else -> Modifier
+                }.then(if (selected) Modifier.focusRequester(selectedItem) else Modifier),
                 onClick = { onSelectSection(if (section == LIBRARY && isRecording) MainSection.RECORDINGS else section) }
             )
         }
