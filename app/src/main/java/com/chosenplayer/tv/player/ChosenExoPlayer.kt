@@ -100,6 +100,7 @@ data class PlayerUiState(
     val isLive: Boolean = true,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val isReconnecting: Boolean = false,
     val errorMessage: String? = null,
     val resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
     val quality: StreamQualityInfo = StreamQualityInfo(),
@@ -113,6 +114,12 @@ class ChosenExoPlayer(private val context: Context) {
     companion object {
         private const val UA_VLC = "VLC/3.0.20 LibVLC/3.0.20"
         private const val UA_LAVF = "Lavf/60.16.100"
+        const val CONNECTION_LOST = "The connection was lost"
+        private const val START_TIMEOUT_MS = 8_000L
+        private const val RESTART_TIMEOUT_MS = 15_000L
+        private const val LIVE_FREEZE_MS = 12_000L
+        private const val FILE_FREEZE_MS = 25_000L
+        private const val LAST_PROFILE = 5
         private const val UA_CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
         fun openInExternalPlayer(context: Context, url: String, title: String): Boolean {
@@ -243,6 +250,8 @@ class ChosenExoPlayer(private val context: Context) {
         RecordingTeeDataSource(raw)
     }
 
+    val isBeingRecorded: Boolean get() = activeRecordingTap != null
+
     fun canAttachLiveTap(channelKey: String): Boolean {
         val st = _state.value
         return channelKey.isNotBlank() &&
@@ -322,56 +331,125 @@ class ChosenExoPlayer(private val context: Context) {
 
     var currentUrl: String = ""
         private set
-    var onLiveHttpErrorFallback: ((Int?) -> Boolean)? = null
-    var onVodHttpErrorFallback: ((Int?) -> Boolean)? = null
+
+    /** The server refused the address. Returns true when the app will bring a new one. */
+    var onLinkRejected: ((Int?) -> Boolean)? = null
+
+    /** The stream stopped, "true" when it had already played. Returns true when the app will start it again. */
+    var onConnectionLost: ((Boolean) -> Boolean)? = null
+    var onReady: (() -> Unit)? = null
+
     private var currentHeaders: Map<String, String> = emptyMap()
+    private var currentUserAgent: String = ""
     private var currentSubtitleFile: File? = null
     private var currentSubtitleLang: String = "he"
     private var currentStartPosMs: Long = 0L
     private var retryStage: Int = 0
-    private var hasRenderedReadyForCurrent: Boolean = false
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val stallWatchdog = Runnable {
-        if (currentUrl.startsWith("http", ignoreCase = true) && !hasRenderedReadyForCurrent && _state.value.isBuffering) {
-            if (!tryNextFallbackProfile(408)) {
-                val handled = if (_state.value.isLive) onLiveHttpErrorFallback?.invoke(408) == true
-                else onVodHttpErrorFallback?.invoke(408) == true
-                if (!handled) {
-                    showError("Stream timed out — server did not send video data")
-                }
-            }
-        }
-    }
+    private var waitingForApp: Boolean = false
 
-    private fun armStallWatchdog() {
+    /** The stream that is open now has already reached a picture. */
+    var hasPicture: Boolean = false
+        private set
+
+    /** The current item has already played, possibly through an earlier connection. */
+    var hasPlayed: Boolean = false
+        private set
+
+    // Some playlists list ordinary files as channels. They end like a movie.
+    private var liveItemIsFile: Boolean = false
+    private var bufferedAtStallCheckMs: Long = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stallWatchdog = Runnable { onStallTimeout() }
+
+    private val isHttp: Boolean get() = currentUrl.startsWith("http", ignoreCase = true)
+
+    private fun armStallWatchdog(timeoutMs: Long) {
         mainHandler.removeCallbacks(stallWatchdog)
-        mainHandler.postDelayed(stallWatchdog, 8_000L)
+        if (!isHttp) return
+        bufferedAtStallCheckMs = exoPlayer.bufferedPosition
+        mainHandler.postDelayed(stallWatchdog, timeoutMs)
     }
 
     private fun cancelStallWatchdog() {
         mainHandler.removeCallbacks(stallWatchdog)
     }
 
+    private fun onStallTimeout() {
+        if (!isHttp || exoPlayer.playbackState != Player.STATE_BUFFERING) return
+        if (hasPicture) {
+            // Paused, or slow but still receiving: keep waiting
+            if (!exoPlayer.playWhenReady || exoPlayer.bufferedPosition > bufferedAtStallCheckMs) {
+                armStallWatchdog(freezeTimeoutMs())
+                return
+            }
+        } else if (!hasPlayed && (tryNextFallbackProfile(408) || askForFreshLink(408))) {
+            return
+        }
+        if (!askForReconnect()) {
+            showError(if (hasPlayed) CONNECTION_LOST else "Stream timed out — server did not send video data")
+        }
+    }
+
+    private fun freezeTimeoutMs(): Long = if (_state.value.isLive) LIVE_FREEZE_MS else FILE_FREEZE_MS
+
+    /** The app is preparing the next connection. */
+    fun showWaiting(reconnecting: Boolean = hasPlayed) {
+        waitingForApp = true
+        _state.value = _state.value.copy(isBuffering = true, isPlaying = false, isReconnecting = reconnecting, errorMessage = null)
+    }
+
+    private fun askForFreshLink(httpCode: Int?): Boolean {
+        cancelStallWatchdog()
+        showWaiting()
+        if (onLinkRejected?.invoke(httpCode) == true) return true
+        waitingForApp = false
+        return false
+    }
+
+    private fun askForReconnect(): Boolean {
+        if (!isHttp) return false
+        cancelStallWatchdog()
+        // Close the dead connection now: many servers allow only one at a time
+        exoPlayer.stop()
+        showWaiting()
+        if (onConnectionLost?.invoke(hasPlayed) == true) return true
+        waitingForApp = false
+        return false
+    }
+
     init {
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                // Reported late, after another stream was already opened
+                if (playbackState != exoPlayer.playbackState) return
                 val dur = readSafeDurationMs()
                 if (dur > 0L && dur != _progress.value.durationMs) {
                     _progress.value = _progress.value.copy(durationMs = dur)
                 }
-                if (playbackState == Player.STATE_READY) {
-                    hasRenderedReadyForCurrent = true
-                    cancelStallWatchdog()
-                    if (_state.value.errorMessage != null) {
-                        _state.value = _state.value.copy(errorMessage = null)
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        cancelStallWatchdog()
+                        if (!hasPicture) {
+                            hasPicture = true
+                            hasPlayed = true
+                            liveItemIsFile = _state.value.isLive && dur > 0L && !exoPlayer.isCurrentMediaItemLive
+                        }
+                        if (_state.value.errorMessage != null || _state.value.isReconnecting) {
+                            _state.value = _state.value.copy(errorMessage = null, isReconnecting = false)
+                        }
+                        onReady?.invoke()
                     }
-                } else if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
-                    cancelStallWatchdog()
+                    Player.STATE_BUFFERING -> if (hasPicture) armStallWatchdog(freezeTimeoutMs())
+                    else -> cancelStallWatchdog()
                 }
                 _state.value = _state.value.copy(
-                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                    isBuffering = playbackState == Player.STATE_BUFFERING || waitingForApp,
                     isPlaying = exoPlayer.isPlaying
                 )
+                // A broadcast has no end: the server closed the connection
+                if (playbackState == Player.STATE_ENDED && _state.value.isLive && !liveItemIsFile && isHttp) {
+                    if (!askForReconnect()) showError(CONNECTION_LOST)
+                }
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -401,36 +479,37 @@ class ChosenExoPlayer(private val context: Context) {
             override fun onPlayerError(error: PlaybackException) {
                 cancelStallWatchdog()
                 val httpCode = extractHttpResponseCode(error)
-                // For VOD/Episode HTTP 401/403: stage 0 tried clean VLC, stage 1 tries MAG250 full portal headers -> if both 403, refresh token & flip strategy!
-                if (!_state.value.isLive && httpCode in listOf(401, 403) && retryStage >= 2) {
-                    if (onVodHttpErrorFallback?.invoke(httpCode) == true) {
-                        return
-                    }
-                }
-                if (currentUrl.startsWith("http", ignoreCase = true) && tryNextFallbackProfile(httpCode)) {
+                val rejected = httpCode in listOf(401, 403, 404, 405)
+                val connectionProblem = isConnectionProblem(error, httpCode)
+                if (hasPlayed) {
+                    // It worked until now, so the address and headers are right: connect again instead of trying others
+                    if (rejected && askForFreshLink(httpCode)) return
+                    if ((_state.value.isLive || rejected || connectionProblem) && askForReconnect()) return
+                    showError(if (rejected || connectionProblem) CONNECTION_LOST else errorDetail(error))
                     return
                 }
-                if (_state.value.isLive && httpCode in listOf(401, 403, 405, 404)) {
-                    if (onLiveHttpErrorFallback?.invoke(httpCode) == true) {
-                        return
-                    }
-                }
-                if (!_state.value.isLive && httpCode in listOf(401, 403, 405, 404, 408)) {
-                    if (onVodHttpErrorFallback?.invoke(httpCode) == true) {
-                        return
-                    }
-                }
-                val causeMsg = error.cause?.message?.take(120)
-                val detail = listOfNotNull(error.errorCodeName, causeMsg).joinToString(": ")
-                notifyTapIfChannelChanged("")
-                _state.value = _state.value.copy(
-                    isBuffering = false,
-                    isPlaying = false,
-                    errorMessage = detail
-                )
+                // For VOD/Episode HTTP 401/403: stage 0 tried clean VLC, stage 1 tries MAG250 full portal headers -> if both 403, refresh token & flip strategy!
+                if (!_state.value.isLive && httpCode in listOf(401, 403) && retryStage >= 2 && askForFreshLink(httpCode)) return
+                if (isHttp && tryNextFallbackProfile(httpCode)) return
+                if ((rejected || (!_state.value.isLive && httpCode == 408)) && askForFreshLink(httpCode)) return
+                if (connectionProblem && askForReconnect()) return
+                showError(errorDetail(error))
             }
         })
     }
+
+    private fun errorDetail(error: PlaybackException): String =
+        listOfNotNull(error.errorCodeName, error.cause?.message?.take(120)).joinToString(": ")
+
+    private fun isConnectionProblem(error: PlaybackException, httpCode: Int?): Boolean =
+        if (httpCode != null) {
+            httpCode == 408 || httpCode == 429 || httpCode >= 500
+        } else {
+            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+        }
 
     fun applySettings(settings: AppSettings) {
         configuredGlobalUa = settings.globalUserAgent.trim()
@@ -470,65 +549,46 @@ class ChosenExoPlayer(private val context: Context) {
         return null
     }
 
+    private class RequestProfile(val url: String, val headers: Map<String, String>, val useNative: Boolean)
+
+    /** The ways to ask a server for the same stream, in the order they are tried. Null when a way does not fit this stream. */
+    private fun profileFor(stage: Int): RequestProfile? {
+        val live = _state.value.isLive
+        return when (stage) {
+            0 -> {
+                val ua = currentUserAgent
+                    .ifBlank { configuredGlobalUa }
+                    .ifBlank { if (!live) UA_VLC else (currentHeaders["User-Agent"]?.takeIf { it.isNotBlank() } ?: UA_VLC) }
+                val headers = hashMapOf("User-Agent" to ua)
+                if (live) currentHeaders["Referer"]?.takeIf { it.isNotBlank() }?.let { headers["Referer"] = it }
+                RequestProfile(currentUrl, headers, useNative = false)
+            }
+            // For VOD/Series on Stalker CDNs (e.g. zen4k/vtcdn), try full MAG250 portal headers (UA + Cookie + Referer) right after clean VLC!
+            1 -> if (!live && currentHeaders.isNotEmpty()) {
+                RequestProfile(currentUrl, currentHeaders, useNative = true)
+            } else {
+                RequestProfile(currentUrl, mapOf("User-Agent" to configuredGlobalUa.ifBlank { UA_VLC }), useNative = true)
+            }
+            2 -> RequestProfile(currentUrl, mapOf("User-Agent" to UA_LAVF), useNative = true)
+            3 -> if (currentHeaders.isEmpty()) null else RequestProfile(currentUrl, currentHeaders, useNative = false)
+            4 -> RequestProfile(currentUrl, mapOf("User-Agent" to UA_CHROME), useNative = false)
+            LAST_PROFILE -> if (!live) null else swapLiveExtension(currentUrl)?.let {
+                RequestProfile(it, mapOf("User-Agent" to UA_VLC), useNative = true)
+            }
+            else -> null
+        }
+    }
+
     private fun tryNextFallbackProfile(httpCode: Int?): Boolean {
         val isHttpAccessOrMethodErr = httpCode in listOf(401, 403, 404, 405, 406, 408, 429, 500, 502, 503)
-        if (!isHttpAccessOrMethodErr && retryStage >= 2) return false
-
-        retryStage++
-        val st = _state.value
-        val nextUrl: String
-        val nextHeaders: Map<String, String>
-        val nextNative: Boolean
-
-        when (retryStage) {
-            1 -> {
-                // For VOD/Series on Stalker CDNs (e.g. zen4k/vtcdn), try full MAG250 portal headers (UA + Cookie + Referer) right after clean VLC!
-                if (!st.isLive && currentHeaders.isNotEmpty()) {
-                    nextNative = true
-                    nextUrl = currentUrl
-                    nextHeaders = currentHeaders
-                } else {
-                    nextNative = true
-                    nextUrl = currentUrl
-                    nextHeaders = mapOf("User-Agent" to (configuredGlobalUa.ifBlank { UA_VLC }))
-                }
-            }
-            2 -> {
-                nextNative = true
-                nextUrl = currentUrl
-                nextHeaders = mapOf("User-Agent" to UA_LAVF)
-            }
-            3 -> {
-                if (currentHeaders.isEmpty()) return tryNextFallbackProfile(httpCode)
-                nextNative = false
-                nextUrl = currentUrl
-                nextHeaders = currentHeaders
-            }
-            4 -> {
-                nextNative = false
-                nextUrl = currentUrl
-                nextHeaders = mapOf("User-Agent" to UA_CHROME)
-            }
-            5 -> {
-                if (!st.isLive) return false
-                val swapped = swapLiveExtension(currentUrl) ?: return false
-                nextNative = true
-                nextUrl = swapped
-                nextHeaders = mapOf("User-Agent" to UA_VLC)
-            }
-            else -> return false
+        while (retryStage < LAST_PROFILE) {
+            if (!isHttpAccessOrMethodErr && retryStage >= 2) return false
+            retryStage++
+            val profile = profileFor(retryStage) ?: continue
+            launch(profile)
+            return true
         }
-
-        launchInternal(
-            url = nextUrl,
-            headers = nextHeaders,
-            useNative = nextNative,
-            isLive = st.isLive,
-            externalSubtitleFile = currentSubtitleFile,
-            externalSubtitleLang = currentSubtitleLang,
-            startPositionMs = currentStartPosMs
-        )
-        return true
+        return false
     }
 
     private fun swapLiveExtension(url: String): String? {
@@ -554,23 +614,37 @@ class ChosenExoPlayer(private val context: Context) {
         return if (raw != C.TIME_UNSET && raw > 0L) raw else 0L
     }
 
-    fun prepareLoading(title: String, subtitle: String, isLive: Boolean, liveChannelKey: String = "") {
+    /** Where to continue the current item if it has to be opened again. */
+    fun resumePositionMs(): Long = when {
+        _state.value.isLive && !liveItemIsFile -> 0L
+        hasPicture -> exoPlayer.currentPosition.coerceAtLeast(0L)
+        else -> currentStartPosMs
+    }
+
+    fun prepareLoading(title: String, subtitle: String, isLive: Boolean, liveChannelKey: String = "", startPositionMs: Long = 0L) {
         val nextKey = if (isLive) liveChannelKey else ""
         notifyTapIfChannelChanged(nextKey)
         activeLiveChannelKey = nextKey
         cancelStallWatchdog()
+        waitingForApp = false
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        exoPlayer.playWhenReady = true
         currentUrl = ""
+        currentSubtitleFile = null
+        currentStartPosMs = startPositionMs
         retryStage = 0
-        hasRenderedReadyForCurrent = false
-        _progress.value = PlayerProgress(0L, 0L)
+        hasPicture = false
+        hasPlayed = false
+        liveItemIsFile = false
+        _progress.value = PlayerProgress(startPositionMs, 0L)
         _state.value = _state.value.copy(
             title = title,
             subtitle = subtitle,
             isLive = isLive,
             isPlaying = false,
             isBuffering = true,
+            isReconnecting = false,
             errorMessage = null,
             quality = StreamQualityInfo(),
             audioTracks = emptyList(),
@@ -579,88 +653,52 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     fun showError(message: String) {
+        notifyTapIfChannelChanged("")
         cancelStallWatchdog()
+        waitingForApp = false
         exoPlayer.stop()
-        exoPlayer.clearMediaItems()
-        currentUrl = ""
         _state.value = _state.value.copy(
             isBuffering = false,
             isPlaying = false,
+            isReconnecting = false,
             errorMessage = message
         )
     }
 
+    /**
+     * Opens the item that [prepareLoading] announced. [startPositionMs] comes from [resumePositionMs] when the same item
+     * is opened again; subtitles, pause and the request headers that worked are kept.
+     */
     fun playStream(
         url: String,
         headers: Map<String, String>,
-        title: String,
-        subtitle: String,
-        isLive: Boolean,
-        externalSubtitleFile: File? = null,
-        externalSubtitleLang: String = "he",
         startPositionMs: Long = 0L,
         customUserAgent: String = "",
         liveChannelKey: String = ""
     ) {
-        val nextKey = if (isLive) liveChannelKey else ""
-        notifyTapIfChannelChanged(nextKey)
-        activeLiveChannelKey = nextKey
+        waitingForApp = false
         val cleanUrl = url.trim()
         val lower = cleanUrl.lowercase()
         if (!(lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("rtsp://") || lower.startsWith("file://"))) {
             showError("Invalid stream URL returned by server")
             return
         }
+        val nextKey = if (_state.value.isLive) liveChannelKey else ""
+        notifyTapIfChannelChanged(nextKey)
+        activeLiveChannelKey = nextKey
 
         currentUrl = cleanUrl
         currentHeaders = headers
-        currentSubtitleFile = externalSubtitleFile
-        currentSubtitleLang = externalSubtitleLang
+        currentUserAgent = customUserAgent.trim()
         currentStartPosMs = startPositionMs
-        retryStage = 0
-
-        _progress.value = PlayerProgress(positionMs = startPositionMs, durationMs = 0L)
-        _state.value = _state.value.copy(
-            title = title,
-            subtitle = subtitle,
-            isLive = isLive,
-            isBuffering = true,
-            errorMessage = null,
-            quality = StreamQualityInfo()
-        )
-
-        val initialHeaders = HashMap<String, String>()
-        val ua = customUserAgent.trim()
-            .ifBlank { configuredGlobalUa }
-            .ifBlank { if (!isLive) UA_VLC else (headers["User-Agent"]?.takeIf { it.isNotBlank() } ?: UA_VLC) }
-        initialHeaders["User-Agent"] = ua
-        if (isLive) {
-            headers["Referer"]?.takeIf { it.isNotBlank() }?.let { initialHeaders["Referer"] = it }
-        }
-
-        launchInternal(
-            url = cleanUrl,
-            headers = initialHeaders,
-            useNative = false,
-            isLive = isLive,
-            externalSubtitleFile = externalSubtitleFile,
-            externalSubtitleLang = externalSubtitleLang,
-            startPositionMs = startPositionMs
-        )
+        if (!hasPlayed) retryStage = 0
+        launch(profileFor(retryStage) ?: profileFor(0)!!)
     }
 
-    private fun launchInternal(
-        url: String,
-        headers: Map<String, String>,
-        useNative: Boolean,
-        isLive: Boolean,
-        externalSubtitleFile: File?,
-        externalSubtitleLang: String,
-        startPositionMs: Long
-    ) {
-        useNativeHttp = useNative
+    private fun launch(profile: RequestProfile) {
+        useNativeHttp = profile.useNative
         val cleanHeaders = HashMap<String, String>()
-        headers.forEach { (k, v) -> if (v.isNotBlank()) cleanHeaders[k] = v }
+        profile.headers.forEach { (k, v) -> if (v.isNotBlank()) cleanHeaders[k] = v }
         val ua = cleanHeaders["User-Agent"] ?: UA_VLC
 
         okHttpFactory.setUserAgent(ua)
@@ -668,8 +706,9 @@ class ChosenExoPlayer(private val context: Context) {
         nativeHttpFactory.setUserAgent(ua)
         nativeHttpFactory.setDefaultRequestProperties(cleanHeaders)
 
-        val itemBuilder = MediaItem.Builder().setUri(Uri.parse(url))
-        if (isLive) {
+        val externalSubtitleFile = currentSubtitleFile
+        val itemBuilder = MediaItem.Builder().setUri(Uri.parse(profile.url))
+        if (_state.value.isLive) {
             itemBuilder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
                     .setTargetOffsetMs(3_500L)
@@ -686,49 +725,27 @@ class ChosenExoPlayer(private val context: Context) {
             }
             val subCfg = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(externalSubtitleFile))
                 .setMimeType(mime)
-                .setLanguage(externalSubtitleLang)
+                .setLanguage(currentSubtitleLang)
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
             itemBuilder.setSubtitleConfigurations(listOf(subCfg))
         }
 
-        hasRenderedReadyForCurrent = false
-        _state.value = _state.value.copy(isBuffering = true, errorMessage = null)
+        hasPicture = false
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
-        exoPlayer.setMediaItem(itemBuilder.build(), startPositionMs)
+        exoPlayer.setMediaItem(itemBuilder.build(), currentStartPosMs)
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
-        if (url.startsWith("http", ignoreCase = true)) {
-            armStallWatchdog()
-        }
-    }
-
-    fun playLocalFile(file: File, title: String, subtitle: String) {
-        playStream(
-            url = Uri.fromFile(file).toString(),
-            headers = emptyMap(),
-            title = title,
-            subtitle = subtitle,
-            isLive = false
-        )
+        _state.value = _state.value.copy(isBuffering = true, errorMessage = null)
+        armStallWatchdog(if (hasPlayed) RESTART_TIMEOUT_MS else START_TIMEOUT_MS)
     }
 
     fun attachExternalSubtitle(file: File, language: String = "he") {
         if (currentUrl.isBlank()) return
-        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val st = _state.value
-        playStream(
-            url = currentUrl,
-            headers = currentHeaders,
-            title = st.title,
-            subtitle = st.subtitle,
-            isLive = st.isLive,
-            externalSubtitleFile = file,
-            externalSubtitleLang = language,
-            startPositionMs = if (st.isLive) 0L else resumePos,
-            liveChannelKey = activeLiveChannelKey
-        )
+        currentStartPosMs = resumePositionMs()
+        currentSubtitleFile = file
+        currentSubtitleLang = language
+        launch(profileFor(retryStage) ?: return)
     }
 
     fun togglePlayPause() {
@@ -740,6 +757,7 @@ class ChosenExoPlayer(private val context: Context) {
         val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
         val target = if (dur > 0L) (cur + deltaMs).coerceIn(0L, dur) else (cur + deltaMs).coerceAtLeast(0L)
         exoPlayer.seekTo(target)
+        if (!hasPicture) currentStartPosMs = target
         pollProgress(force = true)
     }
 
@@ -749,10 +767,20 @@ class ChosenExoPlayer(private val context: Context) {
         cancelStallWatchdog()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        waitingForApp = false
         currentUrl = ""
         retryStage = 0
         _progress.value = PlayerProgress(0L, 0L)
-        _state.value = _state.value.copy(isPlaying = false, isBuffering = false, errorMessage = null)
+        _state.value = _state.value.copy(isPlaying = false, isBuffering = false, isReconnecting = false, errorMessage = null)
+    }
+
+    /** Closes the connection while the app is hidden. [resumePositionMs] stays valid for opening the item again. */
+    fun closeConnection() {
+        notifyTapIfChannelChanged("")
+        cancelStallWatchdog()
+        waitingForApp = false
+        exoPlayer.stop()
+        _state.value = _state.value.copy(isPlaying = false, isBuffering = false, isReconnecting = false)
     }
 
     fun setResizeMode(mode: Int) {
@@ -782,6 +810,7 @@ class ChosenExoPlayer(private val context: Context) {
 
     fun pollProgress(force: Boolean = false) {
         if (!force && (_state.value.isLive || !exoPlayer.isPlaying)) return
+        if (!hasPicture || exoPlayer.mediaItemCount == 0) return
         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
         val dur = readSafeDurationMs()
         val cur = _progress.value

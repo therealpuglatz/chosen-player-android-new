@@ -1,6 +1,8 @@
 package com.chosenplayer.tv
 
 import android.app.Application
+import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.backup.BackupManager
@@ -12,6 +14,8 @@ import com.chosenplayer.tv.media.SubtitleService
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.pairing.PhonePairingServer
 import com.chosenplayer.tv.player.ChosenExoPlayer
+import com.chosenplayer.tv.player.NowPlaying
+import com.chosenplayer.tv.player.ReconnectPolicy
 import com.chosenplayer.tv.player.StreamRecorder
 import com.chosenplayer.tv.sources.*
 import com.chosenplayer.tv.storage.AppStorage
@@ -33,6 +37,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.Locale
@@ -142,11 +147,8 @@ data class AppUiState(
     val archiveSearchEpgHits: Map<String, EpgProgram> = emptyMap(),
     val archiveSearchingEpg: Boolean = false,
     val archiveScanStatus: String = "",
-    // Currently playing VOD / Series Episode tracking (for exact subtitle season/episode lookup!)
-    val playingMediaKind: String = "",
-    val playingVod: VodItem? = null,
-    val playingSeries: SeriesItem? = null,
-    val playingEpisode: EpisodeItem? = null,
+    // The item that really plays (selectedChannel is only the highlighted one)
+    val nowPlaying: NowPlaying? = null,
     // VOD & Series + Autocomplete Suggestions
     val vodItems: List<VodItem> = emptyList(),
     val vodSuggestions: List<VodItem> = emptyList(),
@@ -193,7 +195,9 @@ data class AppUiState(
     val updateChecking: Boolean = false,
     val updateDownloadPct: Int? = null,
     val updateMessage: String = ""
-)
+) {
+    val playingChannel: ChannelItem? get() = (nowPlaying as? NowPlaying.Live)?.channel
+}
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val storage = AppStorage(app)
@@ -213,9 +217,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var focusEpgJob: Job? = null
     private var seriesLoadJob: Job? = null
     var onRequestPip: (() -> Unit)? = null
-    private var live405RetriedKey: String = ""
-    private var vod403RetriedKey: String = ""
     private var playbackJob: Job? = null
+    private val reconnect = ReconnectPolicy()
+    private var freshLinkTried = false
+    private var reconnectsBesideRecording = 0
+    private var lastLiveKey: String? = null
+    private var appVisible = true
+    private var reopenOnReturn = false
+    private var resumeOnReturn = false
     private var vodSuggestJob: Job? = null
     private var seriesSuggestJob: Job? = null
     private var vodLoadJob: Job? = null
@@ -270,12 +279,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.value = _ui.value.copy(statusBanner = msg)
             }
         }
-        player.onLiveHttpErrorFallback = { httpCode ->
-            handleLiveHttpErrorFallback(httpCode)
-        }
-        player.onVodHttpErrorFallback = { httpCode ->
-            handleVodHttpErrorFallback(httpCode)
-        }
+        player.onLinkRejected = { httpCode -> openFreshLink(httpCode) }
+        player.onConnectionLost = { hadPlayed -> scheduleReconnect(hadPlayed) }
+        player.onReady = { reconnect.onPlaying(SystemClock.elapsedRealtime()) }
         val loadedGroups = storage.loadCustomGroups()
         val loadedHiddenCats = storage.loadHiddenCategories()
         val loadedHiddenChs = storage.loadHiddenChannels()
@@ -329,7 +335,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (endMs > 0L) {
                     val remMs = endMs - System.currentTimeMillis()
                     if (remMs <= 0L) {
-                        player.stop()
+                        stopPlayback()
                         _ui.value = _ui.value.copy(
                             sleepTimerEndMs = 0L,
                             sleepTimerRemainingMin = 0,
@@ -411,16 +417,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applySectionSwitch(sec: MainSection) {
-        if (sec != MainSection.LIVE_TV && !_ui.value.isFullscreen && _ui.value.previewingChannelKey != null) {
-            playbackJob?.cancel()
-            player.stop()
-            _ui.value = _ui.value.copy(previewingChannelKey = null)
-        }
-        if (sec != MainSection.RADIO && _ui.value.playingRadioStation != null) {
-            playbackJob?.cancel()
-            player.stop()
-            _ui.value = _ui.value.copy(playingRadioStation = null)
-        }
+        if (sec != MainSection.LIVE_TV && !_ui.value.isFullscreen && _ui.value.previewingChannelKey != null) stopPlayback()
+        if (sec != MainSection.RADIO && _ui.value.playingRadioStation != null) stopPlayback()
         _ui.value = _ui.value.copy(section = sec)
         when (sec) {
             MainSection.ARCHIVE -> prewarmArchiveCatchupCache()
@@ -445,11 +443,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             player.pollProgress(force = true)
             saveActiveVodProgressIfNeeded()
         }
-        if (exiting && (_ui.value.section != MainSection.LIVE_TV || !player.state.value.isLive)) {
-            playbackJob?.cancel()
-            player.stop()
-        }
+        // The channel that plays, not one that was only highlighted in the side list
+        val playing = _ui.value.playingChannel
+        if (exiting && (_ui.value.section != MainSection.LIVE_TV || !player.state.value.isLive)) stopPlayback()
         _ui.value = _ui.value.copy(
+            selectedChannel = if (exiting && playing != null) playing else _ui.value.selectedChannel,
             isFullscreen = fs,
             fullscreenExitNonce = if (exiting) _ui.value.fullscreenExitNonce + 1 else _ui.value.fullscreenExitNonce
         )
@@ -540,10 +538,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun disconnectServer(serverId: String) {
         providers.remove(serverId)
-        if (_ui.value.selectedChannel?.serverId == serverId || _ui.value.playingRadioStation?.serverId == serverId) {
-            playbackJob?.cancel()
-            player.stop()
-        }
+        if (_ui.value.nowPlaying?.serverId == serverId) stopPlayback()
         updateServerState(serverId) {
             it.copy(
                 connected = false,
@@ -565,9 +560,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         _ui.value = _ui.value.copy(
-            previewingChannelKey = if (_ui.value.selectedChannel?.serverId == serverId) null else _ui.value.previewingChannelKey,
             selectedChannel = if (_ui.value.selectedChannel?.serverId == serverId) null else _ui.value.selectedChannel,
-            playingRadioStation = if (_ui.value.playingRadioStation?.serverId == serverId) null else _ui.value.playingRadioStation,
             vodItems = if (_ui.value.activeServerId == serverId) emptyList() else _ui.value.vodItems,
             seriesItems = if (_ui.value.activeServerId == serverId) emptyList() else _ui.value.seriesItems,
             statusBanner = "Disconnected"
@@ -1063,10 +1056,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playChannel(channel: ChannelItem, goFullscreen: Boolean = true) {
-        val prov = providers[channel.serverId] ?: return
-        live405RetriedKey = ""
-        val prevKey = _ui.value.previewingChannelKey?.takeIf { it != channel.uniqueKey }
-            ?: _ui.value.previousChannelKey
+        if (channel.serverId !in providers) return
+        val prevKey = lastLiveKey?.takeIf { it != channel.uniqueKey } ?: _ui.value.previousChannelKey
+        lastLiveKey = channel.uniqueKey
         val nextRecent = (listOf(channel.uniqueKey) + _ui.value.recentChannelKeys.filterNot { it == channel.uniqueKey }).take(25)
 
         _ui.value = _ui.value.copy(
@@ -1075,10 +1067,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             previousChannelKey = prevKey,
             recentChannelKeys = nextRecent,
             playingRadioStation = null,
-            playingMediaKind = "live",
-            playingVod = null,
-            playingSeries = null,
-            playingEpisode = null,
             isFullscreen = goFullscreen,
             zapNonce = if (goFullscreen) _ui.value.zapNonce + 1 else _ui.value.zapNonce
         )
@@ -1103,38 +1091,186 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             it.isLiveAt(System.currentTimeMillis() - res.effectiveOffset(srv?.profile?.epgOffsetMinutes ?: 0) * 60_000L)
         }
 
-        val subtitleText = nowProg?.title ?: channel.categoryName
+        startPlaying(NowPlaying.Live(channel, subtitle = nowProg?.title ?: channel.categoryName))
+    }
+
+    fun zapChannel(delta: Int) {
+        val state = _ui.value
+        val cur = state.playingChannel ?: state.selectedChannel ?: return
+        var list = activeLiveList.ifEmpty { getDisplayedLiveChannels() }
+        if (list.none { it.uniqueKey == cur.uniqueKey }) {
+            // Another category was opened in the side list: move inside the category of the channel that plays
+            list = state.servers.firstOrNull { it.profile.id == cur.serverId }?.liveChannels.orEmpty()
+                .filter { it.categoryId == cur.categoryId && (it.uniqueKey == cur.uniqueKey || it.uniqueKey !in state.hiddenChannels) }
+        }
+        val idx = list.indexOfFirst { it.uniqueKey == cur.uniqueKey }
+        if (idx < 0) return
+        playChannel(list[(idx + delta + list.size) % list.size], goFullscreen = state.isFullscreen)
+    }
+
+    // ==================== OPENING, RECONNECTING AND CLOSING THE STREAM ====================
+
+    /** Every playback starts here, so that recovery always opens the item that was really playing. */
+    private fun startPlaying(target: NowPlaying, startPositionMs: Long = 0L) {
+        player.pollProgress(force = true)
+        saveActiveVodProgressIfNeeded()
+        // Stalker portals need a moment to release the previous stream
+        val switchDelayMs = if (_ui.value.nowPlaying != null && !target.isLive &&
+            providers[target.serverId]?.type == SourceType.STALKER
+        ) 300L else 0L
+        reconnect.reset()
+        freshLinkTried = false
+        reconnectsBesideRecording = 0
+        resumeOnReturn = false
+        val liveKey = (target as? NowPlaying.Live)?.channel?.uniqueKey ?: ""
+        player.prepareLoading(target.title, target.subtitle, target.isLive, liveKey, startPositionMs)
+        _ui.value = _ui.value.copy(nowPlaying = target)
+        openStream(target, switchDelayMs)
+    }
+
+    private fun stopPlayback() {
         playbackJob?.cancel()
-        player.prepareLoading(channel.name, subtitleText, isLive = true, liveChannelKey = channel.uniqueKey)
-        playbackJob = viewModelScope.launch {
+        player.stop()
+        reopenOnReturn = false
+        resumeOnReturn = false
+        _ui.value = _ui.value.copy(nowPlaying = null, previewingChannelKey = null, playingRadioStation = null)
+    }
+
+    private fun openStream(target: NowPlaying, delayMs: Long) {
+        playbackJob?.cancel()
+        reopenOnReturn = !appVisible
+        if (!appVisible) return
+        // Dispatchers.Main: must not run before playbackJob is assigned
+        playbackJob = viewModelScope.launch(Dispatchers.Main) {
             try {
-                val (url, headers) = prov.resolveLiveUrl(channel)
-                player.playStream(
-                    url = url,
-                    headers = headers,
-                    title = channel.name,
-                    subtitle = subtitleText,
-                    isLive = true,
-                    customUserAgent = srv?.profile?.customUserAgent ?: "",
-                    liveChannelKey = channel.uniqueKey
-                )
+                delay(delayMs)
+                playLink(target, resolveStream(target))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                player.showError("Play error: ${e.message ?: "Failed"}")
-                _ui.value = _ui.value.copy(statusBanner = "Play error: ${e.message}")
+                if ((player.hasPlayed || e is IOException) && scheduleReconnect(player.hasPlayed)) {
+                    player.showWaiting()
+                } else {
+                    val text = "${target.errorLabel}: ${e.message ?: "Failed"}"
+                    player.showError(if (player.hasPlayed) ChosenExoPlayer.CONNECTION_LOST else text)
+                    _ui.value = _ui.value.copy(statusBanner = text)
+                }
             }
         }
     }
 
-    fun zapChannel(delta: Int) {
-        val cur = _ui.value.selectedChannel ?: return
-        val list = activeLiveList.ifEmpty { getDisplayedLiveChannels() }
-        if (list.isEmpty()) return
-        val idx = list.indexOfFirst { it.uniqueKey == cur.uniqueKey }
-        if (idx < 0) return
-        val nextIdx = (idx + delta + list.size) % list.size
-        playChannel(list[nextIdx], goFullscreen = _ui.value.isFullscreen)
+    private suspend fun resolveStream(target: NowPlaying): Pair<String, Map<String, String>> {
+        if (target is NowPlaying.Recording) return Uri.fromFile(File(target.item.filePath)).toString() to emptyMap()
+        val prov = providers[target.serverId] ?: throw IllegalStateException("Server is offline")
+        return when (target) {
+            is NowPlaying.Live -> prov.resolveLiveUrl(target.channel)
+            is NowPlaying.Radio -> prov.resolveRadioUrl(target.station)
+            is NowPlaying.Movie -> prov.resolveVodUrl(target.item)
+            is NowPlaying.Episode -> prov.resolveEpisodeUrl(target.episode)
+            is NowPlaying.Catchup -> prov.resolveCatchupUrl(target.channel, target.program)
+                ?: throw IllegalStateException("Catchup URL not supported by this server")
+            is NowPlaying.Recording -> error("handled above")
+        }
+    }
+
+    private fun playLink(target: NowPlaying, link: Pair<String, Map<String, String>>) {
+        val profile = _ui.value.servers.firstOrNull { it.profile.id == target.serverId }?.profile
+        player.playStream(
+            url = link.first,
+            headers = link.second,
+            startPositionMs = player.resumePositionMs(),
+            customUserAgent = if (target is NowPlaying.Radio || target is NowPlaying.Catchup) "" else profile?.customUserAgent ?: "",
+            liveChannelKey = (target as? NowPlaying.Live)?.channel?.uniqueKey ?: ""
+        )
+    }
+
+    /** Opens the current item again after a pause. Returns false when it is time to tell the viewer. */
+    private fun scheduleReconnect(hadPlayed: Boolean): Boolean {
+        val target = _ui.value.nowPlaying ?: return false
+        if (target is NowPlaying.Recording) return false
+        if (!appVisible) {
+            reopenOnReturn = true
+            return true
+        }
+        // On a server that allows one connection, insisting would keep cutting a recording that runs beside the player
+        val rec = recorder.active.value
+        val besideRecording = rec.isRecording && !player.isBeingRecorded && rec.channelKey.startsWith("${target.serverId}|")
+        if (besideRecording && ++reconnectsBesideRecording > 2) return false
+        val waitMs = reconnect.nextDelayMs(SystemClock.elapsedRealtime(), hadPlayed) ?: return false
+        freshLinkTried = false
+        openStream(target, waitMs)
+        return true
+    }
+
+    /** The server refused the address (expired token, HTTP 405...): ask for another one, once per attempt. */
+    private fun openFreshLink(httpCode: Int?): Boolean {
+        val target = _ui.value.nowPlaying ?: return false
+        val prov = providers[target.serverId] ?: return false
+        if (!appVisible || freshLinkTried || target is NowPlaying.Radio || target is NowPlaying.Catchup) return false
+        freshLinkTried = true
+        val failedUrl = player.currentUrl
+        _ui.value = _ui.value.copy(statusBanner = "${target.title}: HTTP $httpCode, refreshing link...")
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch(Dispatchers.Main) {
+            val link = try {
+                when {
+                    prov is StalkerProvider && target is NowPlaying.Live -> prov.resolveLiveFallbackAfter405(target.channel, failedUrl)
+                    prov is StalkerProvider && target is NowPlaying.Movie -> prov.resolveVodForceFresh(target.item, failedUrl)
+                    prov is StalkerProvider && target is NowPlaying.Episode -> prov.resolveEpisodeForceFresh(target.episode, failedUrl)
+                    else -> resolveStream(target)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            when {
+                link != null && link.first.isNotBlank() -> playLink(target, link)
+                player.hasPlayed && scheduleReconnect(true) -> player.showWaiting()
+                player.hasPlayed -> player.showError(ChosenExoPlayer.CONNECTION_LOST)
+                else -> player.showError("HTTP $httpCode: fresh stream link unavailable")
+            }
+        }
+        return true
+    }
+
+    /** OK on the error message. */
+    fun retryPlayback() {
+        val target = _ui.value.nowPlaying ?: return
+        startPlaying(target, player.resumePositionMs())
+    }
+
+    fun onAppHidden() {
+        appVisible = false
+        player.pollProgress(force = true)
+        saveActiveVodProgressIfNeeded()
+        val target = _ui.value.nowPlaying ?: return
+        if (player.state.value.errorMessage != null) return
+        val opening = playbackJob?.isActive == true || !player.hasPicture
+        if (target.isLive || opening) {
+            // A broadcast cannot wait: it is opened again at the present moment
+            resumeOnReturn = target.isLive || player.exoPlayer.playWhenReady
+            playbackJob?.cancel()
+            player.closeConnection()
+            reopenOnReturn = true
+        } else {
+            resumeOnReturn = player.exoPlayer.playWhenReady
+            player.exoPlayer.pause()
+        }
+    }
+
+    fun onAppVisible() {
+        if (appVisible) return
+        appVisible = true
+        val target = _ui.value.nowPlaying ?: return
+        if (resumeOnReturn) player.exoPlayer.play()
+        resumeOnReturn = false
+        if (reopenOnReturn) {
+            reconnect.reset()
+            freshLinkTried = false
+            player.showWaiting(reconnecting = false)
+            openStream(target, 0L)
+        }
     }
 
     // ==================== RADIO WORKSPACE (FIX #4) ====================
@@ -1168,37 +1304,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playRadioStation(station: ChannelItem) {
-        val prov = providers[station.serverId] ?: return
-        playbackJob?.cancel()
-        player.prepareLoading(station.name, station.categoryName, isLive = true)
+        if (station.serverId !in providers) return
+        startPlaying(NowPlaying.Radio(station))
         _ui.value = _ui.value.copy(
             playingRadioStation = station,
             previewingChannelKey = null,
             statusBanner = "📻 ${station.name}"
         )
-        playbackJob = viewModelScope.launch {
-            try {
-                val (url, headers) = prov.resolveRadioUrl(station)
-                player.playStream(
-                    url = url,
-                    headers = headers,
-                    title = station.name,
-                    subtitle = station.categoryName,
-                    isLive = true
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                player.showError("Radio error: ${e.message ?: "Failed"}")
-                _ui.value = _ui.value.copy(statusBanner = "Radio error: ${e.message}")
-            }
-        }
     }
 
     fun stopRadio() {
-        playbackJob?.cancel()
-        player.stop()
-        _ui.value = _ui.value.copy(playingRadioStation = null, statusBanner = "Radio stopped")
+        stopPlayback()
+        _ui.value = _ui.value.copy(statusBanner = "Radio stopped")
     }
 
     // ==================== CHANNEL CONTEXT MENU (LONG-PRESS OK) ====================
@@ -1306,38 +1423,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playCatchupProgram(channel: ChannelItem, program: EpgProgram) {
-        val prov = providers[channel.serverId] ?: return
-        val wasPlaying = player.state.value.isPlaying || _ui.value.previewingChannelKey != null
-        playbackJob?.cancel()
-        player.prepareLoading("${channel.name} · ↺", program.title, isLive = false)
+        if (channel.serverId !in providers) return
+        startPlaying(NowPlaying.Catchup(channel, program))
         _ui.value = _ui.value.copy(
             showCatchupDialog = false,
             previewingChannelKey = null,
-            playingMediaKind = "catchup",
-            playingVod = null,
-            playingSeries = null,
-            playingEpisode = null,
             isFullscreen = true
         )
-        playbackJob = viewModelScope.launch {
-            try {
-                if (wasPlaying && prov.type == SourceType.STALKER) delay(250)
-                val resolved = prov.resolveCatchupUrl(channel, program)
-                    ?: throw IllegalStateException("Catchup URL not supported by this server")
-                player.playStream(
-                    url = resolved.first,
-                    headers = resolved.second,
-                    title = "${channel.name} · ↺",
-                    subtitle = program.title,
-                    isLive = false
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                player.showError("Catchup error: ${e.message ?: "Failed"}")
-                _ui.value = _ui.value.copy(statusBanner = "Catchup error: ${e.message}")
-            }
-        }
     }
 
     // ==================== LIVE STREAM RECORDING ====================
@@ -1401,8 +1493,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             recorder.refreshFiles()
             return
         }
-        _ui.value = _ui.value.copy(isFullscreen = true)
-        player.playLocalFile(file, item.channelName, item.fileName)
+        startPlaying(NowPlaying.Recording(item))
+        _ui.value = _ui.value.copy(previewingChannelKey = null, isFullscreen = true)
     }
 
     fun deleteRecording(item: RecordingFileItem) {
@@ -1970,45 +2062,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playVod(item: VodItem, startPositionMs: Long = 0L) {
-        val prov = providers[item.serverId] ?: return
-        player.pollProgress(force = true)
-        saveActiveVodProgressIfNeeded()
-        vod403RetriedKey = "" 
-        val srv = _ui.value.servers.firstOrNull { it.profile.id == item.serverId }
-        val wasPlaying = player.state.value.isPlaying || _ui.value.previewingChannelKey != null
-        playbackJob?.cancel()
-        player.prepareLoading(item.name, item.categoryName, isLive = false)
+        if (item.serverId !in providers) return
+        startPlaying(NowPlaying.Movie(item), startPositionMs)
         _ui.value = _ui.value.copy(
             selectedVod = item,
             vodDetailsItem = null,
             previewingChannelKey = null,
-            playingMediaKind = "vod",
-            playingVod = item,
-            playingSeries = null,
-            playingEpisode = null,
             isFullscreen = true,
             statusBanner = if (startPositionMs > 10_000L) "▶ ${com.chosenplayer.tv.i18n.Loc.t("Resume", _ui.value.language)}: ${item.name} (${formatResumeClock(startPositionMs)})" else "Loading ${item.name}..."
         )
-        playbackJob = viewModelScope.launch {
-            try {
-                if (wasPlaying && prov.type == SourceType.STALKER) delay(300)
-                val (url, headers) = prov.resolveVodUrl(item)
-                player.playStream(
-                    url = url,
-                    headers = headers,
-                    title = item.name,
-                    subtitle = item.categoryName,
-                    isLive = false,
-                    startPositionMs = startPositionMs,
-                    customUserAgent = srv?.profile?.customUserAgent ?: ""
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                player.showError("VOD error: ${e.message ?: "Unable to resolve movie link"}")
-                _ui.value = _ui.value.copy(statusBanner = "VOD error: ${e.message}")
-            }
-        }
     }
 
     fun onSeriesSearchQueryChanged(query: String) {
@@ -2229,13 +2291,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playEpisode(series: SeriesItem, ep: EpisodeItem, startPositionMs: Long = -1L) {
-        val prov = providers[ep.serverId] ?: return
-        player.pollProgress(force = true)
-        saveActiveVodProgressIfNeeded()
-        vod403RetriedKey = "" 
-        val srv = _ui.value.servers.firstOrNull { it.profile.id == ep.serverId }
-        val wasPlaying = player.state.value.isPlaying || _ui.value.previewingChannelKey != null
-        val epTitle = "${series.name} · S%02dE%02d".format(ep.seasonNumber, ep.episodeNumber)
+        if (ep.serverId !in providers) return
         val effSeriesId = ep.seriesId.ifBlank { series.id }
         val epKey = "${ep.serverId}|ep|$effSeriesId|${ep.seasonNumber}|${ep.episodeNumber}"
         val altEpKey = "${ep.serverId}|ep|${series.id}|${ep.seasonNumber}|${ep.episodeNumber}"
@@ -2243,38 +2299,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             startPositionMs >= 0L -> startPositionMs
             else -> _ui.value.watchProgress[epKey]?.positionMs ?: _ui.value.watchProgress[altEpKey]?.positionMs ?: 0L
         }
-        playbackJob?.cancel()
-        player.prepareLoading(epTitle, ep.title, isLive = false)
+        startPlaying(NowPlaying.Episode(series, ep), resumeMs)
         _ui.value = _ui.value.copy(
             selectedSeries = series,
             seriesDetailsItem = null,
             previewingChannelKey = null,
-            playingMediaKind = "series",
-            playingVod = null,
-            playingSeries = series,
-            playingEpisode = ep,
             isFullscreen = true
         )
-        playbackJob = viewModelScope.launch {
-            try {
-                if (wasPlaying && prov.type == SourceType.STALKER) delay(300)
-                val (url, headers) = prov.resolveEpisodeUrl(ep)
-                player.playStream(
-                    url = url,
-                    headers = headers,
-                    title = epTitle,
-                    subtitle = ep.title,
-                    isLive = false,
-                    startPositionMs = resumeMs,
-                    customUserAgent = srv?.profile?.customUserAgent ?: ""
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                player.showError("Episode error: ${e.message ?: "Unable to resolve episode link"}")
-                _ui.value = _ui.value.copy(statusBanner = "Episode error: ${e.message}")
-            }
-        }
     }
 
     // ==================== SUBTITLES (EXACT SEASON & EPISODE AWARE!) ====================
@@ -2285,8 +2316,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var targetSeason = season
         var targetEpisode = episode
         if (targetSeason == null || targetEpisode == null) {
-            val ep = st.playingEpisode
-            if (st.playingMediaKind == "series" && ep != null) {
+            val ep = (st.nowPlaying as? NowPlaying.Episode)?.episode
+            if (ep != null) {
                 targetSeason = ep.seasonNumber
                 targetEpisode = ep.episodeNumber
             } else {
@@ -2303,12 +2334,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val targetKey: String
         val rawTitle: String
         if (isSeriesSearch) {
-            val ser = st.playingSeries ?: st.selectedSeries
+            val ser = (st.nowPlaying as? NowPlaying.Episode)?.series ?: st.selectedSeries
             targetKey = ser?.uniqueKey ?: ""
             rawTitle = ser?.originalName?.ifBlank { ser.name }
                 ?: player.state.value.title.substringBefore(" · S").trim()
         } else {
-            val mov = st.playingVod ?: st.selectedVod
+            val mov = (st.nowPlaying as? NowPlaying.Movie)?.item ?: st.selectedVod
             targetKey = mov?.uniqueKey ?: ""
             rawTitle = mov?.originalName?.ifBlank { mov.name }
                 ?: player.state.value.title
@@ -2351,10 +2382,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadSubtitle(item: SubtitleItem) {
         _ui.value = _ui.value.copy(subtitlesLoading = true)
+        val target = _ui.value.nowPlaying
         viewModelScope.launch {
             try {
                 val srtFile: File = subtitleService.downloadToUtf8Srt(item)
-                player.attachExternalSubtitle(srtFile, item.language)
+                // The viewer may have moved on to something else during the download
+                if (_ui.value.nowPlaying === target) player.attachExternalSubtitle(srtFile, item.language)
                 _ui.value = _ui.value.copy(
                     subtitlesLoading = false,
                     showSubtitlesDialog = false,
@@ -2502,9 +2535,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ==================== v2.0 CONTINUE WATCHING, WATCHED EPISODES & WATCHLIST ====================
 
     fun saveActiveVodProgressIfNeeded() {
-        val st = _ui.value
-        val pState = player.state.value
-        if (pState.isLive) return
+        val target = _ui.value.nowPlaying
+        if (target !is NowPlaying.Movie && target !is NowPlaying.Episode) return
         val prog = player.progress.value
         if (prog.positionMs < 10_000L) return
         if (prog.durationMs in 1L..59_999L) return
@@ -2513,8 +2545,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val nextMap = _ui.value.watchProgress.toMutableMap()
         val nextWatched = _ui.value.watchedEpisodes.toMutableSet()
 
-        if (st.playingMediaKind == "vod" && st.playingVod != null) {
-            val mov = st.playingVod
+        // The length is unknown until the movie opens: keep the one from last time
+        fun durationFor(key: String) = prog.durationMs.takeIf { it > 0L } ?: nextMap[key]?.durationMs ?: 0L
+
+        if (target is NowPlaying.Movie) {
+            val mov = target.item
             if (frac >= 0.92f) {
                 nextMap.remove(mov.uniqueKey)
             } else {
@@ -2527,16 +2562,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     subtitle = mov.categoryName,
                     posterUrl = mov.posterUrl,
                     positionMs = prog.positionMs,
-                    durationMs = prog.durationMs,
+                    durationMs = durationFor(mov.uniqueKey),
                     updatedAtMs = System.currentTimeMillis(),
                     cmd = mov.cmd,
                     streamUrl = mov.streamUrl,
                     containerExtension = mov.containerExtension
                 )
             }
-        } else if (st.playingMediaKind == "series" && st.playingSeries != null && st.playingEpisode != null) {
-            val ser = st.playingSeries
-            val ep = st.playingEpisode
+        } else if (target is NowPlaying.Episode) {
+            val ser = target.series
+            val ep = target.episode
             val effSeriesId = ep.seriesId.ifBlank { ser.id }
             val epKey = "${ep.serverId}|ep|$effSeriesId|${ep.seasonNumber}|${ep.episodeNumber}"
             if (frac >= 0.90f) {
@@ -2553,7 +2588,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     subtitle = "S%02dE%02d · %s".format(ep.seasonNumber, ep.episodeNumber, ep.title),
                     posterUrl = ser.posterUrl,
                     positionMs = prog.positionMs,
-                    durationMs = prog.durationMs,
+                    durationMs = durationFor(epKey),
                     seasonNumber = ep.seasonNumber,
                     episodeNumber = ep.episodeNumber,
                     updatedAtMs = System.currentTimeMillis(),
@@ -2562,8 +2597,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     containerExtension = ep.containerExtension
                 )
             }
-        } else {
-            return
         }
 
         storage.saveWatchProgress(nextMap)
@@ -2883,7 +2916,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val title = player.state.value.title.ifBlank { "Chosen Player" }
-        player.stop()
+        stopPlayback()
         _ui.value = _ui.value.copy(isFullscreen = false)
         val ok = ChosenExoPlayer.openInExternalPlayer(getApplication(), url, title)
         if (!ok) _ui.value = _ui.value.copy(statusBanner = "No external player app installed (install VLC or MX Player)")
@@ -2895,7 +2928,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val (url, _) = prov.resolveLiveUrl(channel)
-                player.stop()
+                stopPlayback()
+                _ui.value = _ui.value.copy(isFullscreen = false)
                 val ok = ChosenExoPlayer.openInExternalPlayer(getApplication(), url, channel.name)
                 if (!ok) _ui.value = _ui.value.copy(statusBanner = "No external player app installed")
             } catch (e: Throwable) {
@@ -2910,7 +2944,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val (url, _) = prov.resolveVodUrl(item)
-                player.stop()
+                stopPlayback()
                 val ok = ChosenExoPlayer.openInExternalPlayer(getApplication(), url, item.name)
                 if (!ok) _ui.value = _ui.value.copy(statusBanner = "No external player app installed")
             } catch (e: Throwable) {
@@ -2994,8 +3028,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applyRestoredBackup(bundle: BackupBundle): Boolean {
-        playbackJob?.cancel()
-        player.stop()
+        stopPlayback()
         providers.clear()
         // Shown servers must match the saved ones, also when lastServerId points to a server that is gone
         val activeId = bundle.settings.lastServerId.takeIf { id -> bundle.servers.any { it.id == id } }
@@ -3022,103 +3055,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             servers = bundle.servers.map { RuntimeServerState(profile = it, statusText = "Offline") },
             activeServerId = activeId,
             selectedChannel = null,
-            previewingChannelKey = null,
-            playingRadioStation = null,
-            playingMediaKind = "",
-            playingVod = null,
-            playingSeries = null,
-            playingEpisode = null,
             vodItems = emptyList(),
             seriesItems = emptyList()
         )
         if (activeId != null) connectServer(activeId, autoOpenLastChannel = false)
         return complete
-    }
-
-    // ==================== v2.1 LIVE TV HTTP 405 AUTOMATIC FALLBACK ====================
-
-    private fun handleLiveHttpErrorFallback(httpCode: Int?): Boolean {
-        val ch = _ui.value.selectedChannel ?: return false
-        if (live405RetriedKey == ch.uniqueKey) return false
-        live405RetriedKey = ch.uniqueKey
-        val prov = providers[ch.serverId] ?: return false
-        val failedUrl = player.currentUrl
-        val srv = _ui.value.servers.firstOrNull { it.profile.id == ch.serverId }
-
-        viewModelScope.launch {
-            try {
-                val alt: Pair<String, Map<String, String>>? = if (prov is StalkerProvider) {
-                    prov.resolveLiveFallbackAfter405(ch, failedUrl)
-                } else {
-                    runCatching { prov.resolveLiveUrl(ch) }.getOrNull()
-                }
-                if (alt != null && alt.first.isNotBlank()) {
-                    _ui.value = _ui.value.copy(statusBanner = "${ch.name}: HTTP $httpCode fallback...")
-                    player.playStream(
-                        url = alt.first,
-                        headers = alt.second,
-                        title = ch.name,
-                        subtitle = ch.categoryName,
-                        isLive = true,
-                        customUserAgent = srv?.profile?.customUserAgent ?: "",
-                        liveChannelKey = ch.uniqueKey
-                    )
-                }
-            } catch (_: Throwable) {
-            }
-        }
-        return true
-    }
-
-
-    private fun handleVodHttpErrorFallback(httpCode: Int?): Boolean {
-        val st = _ui.value
-        val mediaKey = when (st.playingMediaKind) {
-            "vod" -> st.playingVod?.uniqueKey
-            "series" -> st.playingEpisode?.let { "${it.serverId}|ep|${it.seriesId}|${it.id}" }
-            else -> null
-        } ?: return false
-        if (vod403RetriedKey == mediaKey) return false
-        vod403RetriedKey = mediaKey
-
-        val serverId = st.playingVod?.serverId ?: st.playingEpisode?.serverId ?: return false
-        val prov = providers[serverId] ?: return false
-        val srv = st.servers.firstOrNull { it.profile.id == serverId }
-        val failedUrl = player.currentUrl
-        val title = player.state.value.title
-        val subtitle = player.state.value.subtitle
-
-        viewModelScope.launch {
-            try {
-                _ui.value = _ui.value.copy(statusBanner = "$title: HTTP $httpCode — refreshing token...")
-                val resolved: Pair<String, Map<String, String>> = when (st.playingMediaKind) {
-                    "vod" -> {
-                        val v = st.playingVod ?: return@launch
-                        if (prov is StalkerProvider) prov.resolveVodForceFresh(v, failedUrl) else prov.resolveVodUrl(v)
-                    }
-                    "series" -> {
-                        val ep = st.playingEpisode ?: return@launch
-                        if (prov is StalkerProvider) prov.resolveEpisodeForceFresh(ep, failedUrl) else prov.resolveEpisodeUrl(ep)
-                    }
-                    else -> return@launch
-                }
-                if (resolved.first.isNotBlank()) {
-                    player.playStream(
-                        url = resolved.first,
-                        headers = resolved.second,
-                        title = title,
-                        subtitle = subtitle,
-                        isLive = false,
-                        customUserAgent = srv?.profile?.customUserAgent ?: ""
-                    )
-                } else {
-                    player.showError("HTTP $httpCode: fresh stream link unavailable")
-                }
-            } catch (t: Throwable) {
-                player.showError("HTTP $httpCode fallback failed: ${t.message ?: "Error"}")
-            }
-        }
-        return true
     }
 
     // ==================== v2.1 PiP, DIRECT CHANNEL NUMBER DIAL & REMOTE MAPPING ====================

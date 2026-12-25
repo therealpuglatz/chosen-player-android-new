@@ -62,14 +62,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppVisible()
+    }
+
+    // Not called while the small picture-in-picture window is showing, only when nothing is visible any more
     override fun onStop() {
         super.onStop()
-        runCatching {
-            viewModel.player.pollProgress(force = true)
-            viewModel.saveActiveVodProgressIfNeeded()
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode) {
-            viewModel.player.exoPlayer.pause()
-        }
+        viewModel.onAppHidden()
     }
 }

@@ -33,8 +33,8 @@ android {
         minSdk = 24
         targetSdk = 35
         // Raise both numbers for every published version
-        versionCode = 321
-        versionName = "2.13"
+        versionCode = 322
+        versionName = "2.14"
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         vectorDrawables {
             useSupportLibrary = true

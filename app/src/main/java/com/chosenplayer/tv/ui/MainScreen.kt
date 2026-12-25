@@ -188,7 +188,7 @@ fun ChosenPlayerAppRoot(
             modifier = videoModifier
         )
 
-        if (showMiniPreview && pState.isBuffering) {
+        if (showMiniPreview && (pState.isBuffering || pState.errorMessage != null)) {
             val r = previewBounds!!
             Box(
                 modifier = with(density) {
@@ -198,7 +198,22 @@ fun ChosenPlayerAppRoot(
                 },
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(28.dp))
+                val note = pState.errorMessage ?: if (pState.isReconnecting) "Reconnecting..." else null
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (pState.isBuffering) CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(28.dp))
+                    if (note != null) {
+                        Text(
+                            text = Loc.t(note, lang),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .background(NavyPanel.copy(alpha = 0.92f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -4277,7 +4292,12 @@ private fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                 Spacer(modifier = Modifier.height(16.dp))
                 if (playing != null) {
                     Text(
-                        text = if (pState.isBuffering) Loc.t("Loading...", lang) else "● ${Loc.t("Now Playing", lang)}",
+                        text = when {
+                            pState.errorMessage != null -> Loc.t(pState.errorMessage ?: "", lang)
+                            pState.isReconnecting -> Loc.t("Reconnecting...", lang)
+                            pState.isBuffering -> Loc.t("Loading...", lang)
+                            else -> "● ${Loc.t("Now Playing", lang)}"
+                        },
                         color = TurqBright,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold

@@ -259,12 +259,13 @@ fun FullscreenControlsOverlay(
 
     val activeServer = appState.servers.firstOrNull { it.profile.id == appState.activeServerId && it.connected }
         ?: appState.servers.firstOrNull { it.connected }
+    val playingChannel = appState.playingChannel
     val drawerChannels = remember(appState.activeServerId, appState.selectedCategoryId, appState.liveSearchQuery, activeServer?.liveChannels) {
         vm.getDisplayedLiveChannels()
     }
 
     // Trigger Live Info Banner whenever user zaps or switches channel in fullscreen (Fix #8)
-    LaunchedEffect(appState.zapNonce, appState.selectedChannel?.uniqueKey) {
+    LaunchedEffect(appState.zapNonce, playingChannel?.uniqueKey) {
         if (pState.isLive && drawerMode == FullscreenDrawerMode.NONE) {
             showInfoBanner = true
             infoBannerNonce++
@@ -277,6 +278,11 @@ fun FullscreenControlsOverlay(
             delay(4500)
             showInfoBanner = false
         }
+    }
+
+    // The buttons would take the OK key that tries again
+    LaunchedEffect(pState.errorMessage) {
+        if (pState.errorMessage != null) showVodOsd = false
     }
 
     // Auto-hide VOD/Series OSD after 6.5s
@@ -300,7 +306,7 @@ fun FullscreenControlsOverlay(
                     runCatching { rootFocus.requestFocus() }
                 }
                 FullscreenDrawerMode.CHANNELS -> {
-                    val idx = appState.selectedChannel?.let { sel ->
+                    val idx = playingChannel?.let { sel ->
                         drawerChannels.indexOfFirst { it.uniqueKey == sel.uniqueKey }
                     }?.takeIf { it >= 0 } ?: 0
                     if (drawerChannels.isNotEmpty()) drawerChanListState.scrollToItem(idx)
@@ -337,8 +343,13 @@ fun FullscreenControlsOverlay(
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val kc = ev.nativeKeyEvent.keyCode
+                val isRetryKey = kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER ||
+                    kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || kc == KeyEvent.KEYCODE_MEDIA_PLAY
 
-                if (pState.isLive) {
+                if (isRetryKey && rootFocusable && pState.errorMessage != null) {
+                    vm.retryPlayback()
+                    true
+                } else if (pState.isLive) {
                     // ==================== LIVE TV FULLSCREEN REMOTE CONTROL ====================
                     when (kc) {
                         KeyEvent.KEYCODE_BACK -> {
@@ -418,7 +429,7 @@ fun FullscreenControlsOverlay(
                             } else false
                         }
                         KeyEvent.KEYCODE_MENU -> {
-                            appState.selectedChannel?.let { vm.openChannelContextMenu(it) }
+                            playingChannel?.let { vm.openChannelContextMenu(it) }
                             true
                         }
                         else -> false
@@ -495,27 +506,46 @@ fun FullscreenControlsOverlay(
         }
 
         if (pState.isBuffering) {
-            CircularProgressIndicator(
-                color = RoyalGold,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(54.dp)
-            )
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(54.dp))
+                if (pState.isReconnecting) {
+                    Text(
+                        text = Loc.t("Reconnecting...", lang),
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(NavyPanel.copy(alpha = 0.92f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 18.dp, vertical = 8.dp)
+                    )
+                }
+            }
         }
 
         if (!pState.errorMessage.isNullOrBlank()) {
-            Box(
+            Column(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .background(NavyPanel.copy(alpha = 0.96f), RoundedCornerShape(14.dp))
                     .border(1.5.dp, DangerRed, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = pState.errorMessage ?: "",
+                    text = Loc.t(pState.errorMessage ?: "", lang),
                     color = Color(0xFFFECACA),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = Loc.t("Press OK to try again", lang),
+                    color = Color.White,
+                    fontSize = 15.sp
                 )
             }
         }
@@ -639,14 +669,14 @@ fun FullscreenControlsOverlay(
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
 
-                    val focusChKey = appState.selectedChannel?.uniqueKey ?: drawerChannels.firstOrNull()?.uniqueKey
+                    val focusChKey = (drawerChannels.firstOrNull { it.uniqueKey == playingChannel?.uniqueKey } ?: drawerChannels.firstOrNull())?.uniqueKey
                     LazyColumn(
                         state = drawerChanListState,
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         itemsIndexed(drawerChannels, key = { idx, ch -> "${idx}_${ch.uniqueKey}" }) { _, ch ->
-                            val isPlayingThis = appState.selectedChannel?.uniqueKey == ch.uniqueKey
+                            val isPlayingThis = playingChannel?.uniqueKey == ch.uniqueKey
                             val epg = remember(ch.uniqueKey, appState.epgRevision) {
                                 vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
                             }
@@ -729,7 +759,7 @@ fun FullscreenControlsOverlay(
 
         // ==================== FIX #6 & #8: CLEAN LIVE TV ZAP INFO BANNER (NO BOTTOM BUTTON BAR!) ====================
         if (pState.isLive && showInfoBanner && drawerMode == FullscreenDrawerMode.NONE) {
-            val ch: ChannelItem? = appState.selectedChannel
+            val ch: ChannelItem? = playingChannel
             val srvOffset = activeServer?.profile?.epgOffsetMinutes ?: 0
             val epg = remember(ch?.uniqueKey, appState.epgRevision) {
                 ch?.let { vm.epgEngine.resolve(srvOffset, it) }
