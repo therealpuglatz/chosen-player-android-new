@@ -45,8 +45,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
-import com.chosenplayer.tv.AppUiState
-import com.chosenplayer.tv.AppViewModel
+import com.chosenplayer.tv.*
 import com.chosenplayer.tv.R
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.model.ChannelItem

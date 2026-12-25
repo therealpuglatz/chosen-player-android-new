@@ -33,8 +33,8 @@ android {
         minSdk = 24
         targetSdk = 35
         // Raise both numbers for every published version
-        versionCode = 325
-        versionName = "2.17"
+        versionCode = 326
+        versionName = "2.18"
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         vectorDrawables {
             useSupportLibrary = true
@@ -81,6 +81,22 @@ android {
         jvmTarget = "17"
     }
 
+    // The tests run the whole app in a simulated TV. Each class gets a fresh process, two at a time.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.setForkEvery(1L)
+                it.maxParallelForks = 2
+                it.maxHeapSize = "1500m"
+                it.jvmArgs(
+                    "--add-opens=java.base/java.nio=ALL-UNNAMED",
+                    "--add-exports=java.base/java.nio=ALL-UNNAMED"
+                )
+            }
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -125,4 +141,6 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.media3:media3-test-utils-robolectric:$media3Version")
 }
