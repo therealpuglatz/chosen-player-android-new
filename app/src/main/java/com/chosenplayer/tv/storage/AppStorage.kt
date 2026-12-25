@@ -150,22 +150,33 @@ class AppStorage(private val context: Context) {
 
     private inline fun <reified T> readOrDefault(name: String, fallback: T): T {
         val f = file(name)
-        if (!f.exists()) return fallback
-        return try {
-            val txt = f.readText(Charsets.UTF_8).trimStart('\uFEFF')
-            if (txt.isBlank()) fallback else json.decodeFromString<T>(txt)
-        } catch (_: Exception) {
-            fallback
+        val previous = file("$name.bak")
+        if (f.exists()) {
+            readFile<T>(f)?.let { return it }
+            // Damaged, for example after a power cut. Keep it aside so the next save does not take the good copy with it.
+            val aside = file("$name.damaged")
+            replace(f, aside)
         }
+        return readFile<T>(previous) ?: fallback
     }
+
+    private inline fun <reified T> readFile(f: File): T? = try {
+        val txt = f.readText(Charsets.UTF_8).trimStart('\uFEFF')
+        if (txt.isBlank()) null else json.decodeFromString<T>(txt)
+    } catch (_: Exception) {
+        null
+    }
+
+    // Android replaces the old file in one step. Where that is refused the old one is deleted first.
+    private fun replace(from: File, to: File): Boolean = from.renameTo(to) || (to.delete() && from.renameTo(to))
 
     private inline fun <reified T> write(name: String, value: T): Boolean {
         return try {
             val tmp = File(dataDir, "$name.tmp")
             tmp.writeText(json.encodeToString(value), Charsets.UTF_8)
             val target = file(name)
-            // Android replaces the old file in one step, so a crash here cannot lose both
-            tmp.renameTo(target) || (target.delete() && tmp.renameTo(target))
+            if (target.exists()) replace(target, file("$name.bak"))
+            replace(tmp, target)
         } catch (_: Exception) {
             false
         }

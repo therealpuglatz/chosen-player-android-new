@@ -944,7 +944,7 @@ private fun HomeWorkspace(
                             val epg = remember(ch.uniqueKey, state.epgRevision) {
                                 vm.epgEngine.resolve(srv.profile.epgOffsetMinutes, ch)
                             }
-                            val nowCheck = System.currentTimeMillis() - epg.effectiveOffset(srv.profile.epgOffsetMinutes) * 60_000L
+                            val nowCheck = System.currentTimeMillis()
                             val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
                             TvFocusCard(
                                 onClick = {
@@ -998,7 +998,7 @@ private fun HomeWorkspace(
                             val epg = remember(ch.uniqueKey, state.epgRevision) {
                                 vm.epgEngine.resolve(srv.profile.epgOffsetMinutes, ch)
                             }
-                            val nowCheck = System.currentTimeMillis() - epg.effectiveOffset(srv.profile.epgOffsetMinutes) * 60_000L
+                            val nowCheck = System.currentTimeMillis()
                             val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
                             TvFocusCard(
                                 onClick = {
@@ -1206,7 +1206,7 @@ private fun SearchWorkspace(
                     val epg = remember(ch.uniqueKey, state.epgRevision) {
                         vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
                     }
-                    val nowCheck = System.currentTimeMillis() - epg.effectiveOffset(activeServer.profile.epgOffsetMinutes) * 60_000L
+                    val nowCheck = System.currentTimeMillis()
                     val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
                     val epgHit = state.liveSearchEpgHits[ch.uniqueKey]
 
@@ -1670,7 +1670,7 @@ private fun LiveTvWorkspace(
                             val epg = remember(ch.uniqueKey, state.epgRevision) {
                                 vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
                             }
-                            val nowCheck = System.currentTimeMillis() - epg.effectiveOffset(activeServer.profile.epgOffsetMinutes) * 60_000L
+                            val nowCheck = System.currentTimeMillis()
                             val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
 
                             var cardModifier: Modifier = Modifier.fillMaxWidth()
@@ -1814,7 +1814,7 @@ private fun LiveTvWorkspace(
                 val selEpg = remember(sel?.uniqueKey, state.epgRevision) {
                     sel?.let { vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, it) }
                 }
-                val checkMs = System.currentTimeMillis() - (selEpg?.effectiveOffset(activeServer.profile.epgOffsetMinutes) ?: 0) * 60_000L
+                val checkMs = System.currentTimeMillis()
                 val curProg = selEpg?.programs?.firstOrNull { it.isLiveAt(checkMs) }
                 val upcomingProgs = selEpg?.programs?.filter { it.startUtcMs > checkMs }?.take(3) ?: emptyList()
 
@@ -2039,7 +2039,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
     val selEpg = remember(sel?.uniqueKey, state.epgRevision) {
         sel?.let { vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, it) }
     }
-    val checkMs = System.currentTimeMillis() - (selEpg?.effectiveOffset(activeServer.profile.epgOffsetMinutes) ?: 0) * 60_000L
+    val checkMs = System.currentTimeMillis()
     val curProg = selEpg?.programs?.firstOrNull { it.isLiveAt(checkMs) }
     val nextProg = selEpg?.programs?.firstOrNull { it.startUtcMs > checkMs }
 
@@ -2384,10 +2384,9 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                         val epg = remember(ch.uniqueKey, state.epgRevision) {
                             vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
                         }
-                        val effOffsetMs = epg.effectiveOffset(activeServer.profile.epgOffsetMinutes) * 60_000L
                         val rowProgs = remember(epg, windowStartMs) {
                             epg.programs.filter { p ->
-                                (p.endUtcMs + effOffsetMs) > windowStartMs && (p.startUtcMs + effOffsetMs) < windowEndMs
+                                p.endUtcMs > windowStartMs && p.startUtcMs < windowEndMs
                             }.take(8)
                         }
 
@@ -2483,10 +2482,10 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                                         }
                                     } else {
                                         rowProgs.forEach { prog ->
-                                            val sMs = (prog.startUtcMs + effOffsetMs).coerceIn(windowStartMs, windowEndMs)
-                                            val eMs = (prog.endUtcMs + effOffsetMs).coerceIn(windowStartMs, windowEndMs)
+                                            val sMs = prog.startUtcMs.coerceIn(windowStartMs, windowEndMs)
+                                            val eMs = prog.endUtcMs.coerceIn(windowStartMs, windowEndMs)
                                             val weight = ((eMs - sMs).toFloat() / windowDurationMs.toFloat()).coerceAtLeast(0.08f)
-                                            val isLive = (prog.startUtcMs + effOffsetMs) <= nowMs && (prog.endUtcMs + effOffsetMs) > nowMs
+                                            val isLive = prog.startUtcMs <= nowMs && prog.endUtcMs > nowMs
                                             Box(
                                                 modifier = Modifier
                                                     .weight(weight)
@@ -2582,11 +2581,10 @@ private fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                 val epg = remember(ch.uniqueKey, state.epgRevision) {
                     vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
                 }
-                val effOffsetMs = epg.effectiveOffset(activeServer.profile.epgOffsetMinutes) * 60_000L
-                val nowCheck = System.currentTimeMillis() - effOffsetMs
+                val nowCheck = System.currentTimeMillis()
                 val visibleProgs = remember(epg, state.epgGridOffsetHours) {
                     epg.programs.filter { p ->
-                        p.endUtcMs > (windowStartMs - effOffsetMs) && p.startUtcMs < (windowEndMs - effOffsetMs)
+                        p.endUtcMs > windowStartMs && p.startUtcMs < windowEndMs
                     }.take(8)
                 }
 
@@ -2961,7 +2959,7 @@ private fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Acti
                     val epg = remember(ch.uniqueKey, state.epgRevision) {
                         vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
                     }
-                    val nowCheck = System.currentTimeMillis() - epg.effectiveOffset(activeServer.profile.epgOffsetMinutes) * 60_000L
+                    val nowCheck = System.currentTimeMillis()
                     val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
                     val durBadge = if (ch.archiveHours >= 24) "${ch.archiveHours / 24}d" else "${ch.archiveHours}h"
 
@@ -4819,13 +4817,6 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                         onClick = { vm.updatePlayerSettings { it.copy(enableTunneling = !it.enableTunneling) } }
                     )
                 }
-                item(key = "ps_pass") {
-                    TvActionButton(
-                        text = (if (s.enableAudioPassthrough) "✓ " else "") + Loc.t("Audio Passthrough", lang),
-                        accentColor = if (s.enableAudioPassthrough) TurqAccent else NavySurface,
-                        onClick = { vm.updatePlayerSettings { it.copy(enableAudioPassthrough = !it.enableAudioPassthrough) } }
-                    )
-                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${Loc.t("Audio Offset", lang)}: ${s.audioOffsetMs} ms", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -4902,8 +4893,15 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                 TvActionButton(
                     text = (if (s.autoStartOnBoot) "✓ " else "") + Loc.t("Auto-start on Boot", lang),
                     accentColor = if (s.autoStartOnBoot) TurqAccent else NavySurface,
-                    onClick = { vm.updatePlayerSettings { it.copy(autoStartOnBoot = !it.autoStartOnBoot) } }
+                    onClick = { vm.toggleAutoStartOnBoot() }
                 )
+                if (s.autoStartOnBoot && !vm.canStartOnBoot()) {
+                    TvActionButton(
+                        text = Loc.t("Needs approval in the TV settings", lang),
+                        accentColor = DangerRed.copy(alpha = 0.8f),
+                        onClick = { vm.askToStartOnBoot() }
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("${Loc.t("Right Button (Fullscreen)", lang)}:", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -4984,6 +4982,23 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                         customXmlUrl = ""
                     }
                 )
+            }
+            state.appSettings.customXmltvUrls.forEach { url ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        url,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvActionButton(
+                        text = Loc.t("Remove", lang),
+                        accentColor = NavySurface,
+                        onClick = { vm.removeCustomXmltvUrl(url) }
+                    )
+                }
             }
         }
 

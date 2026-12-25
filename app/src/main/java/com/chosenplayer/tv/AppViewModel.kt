@@ -1,8 +1,11 @@
 package com.chosenplayer.tv
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.backup.BackupManager
@@ -65,8 +68,7 @@ data class SportsGuideRow(
     val channel: ChannelItem,
     val current: EpgProgram?,
     val next: EpgProgram?,
-    val sourceLabel: String,
-    val offsetMinutes: Int
+    val sourceLabel: String
 )
 
 data class AppUiState(
@@ -115,6 +117,8 @@ data class AppUiState(
     val statusBanner: String = "",
     val epgStatus: String = "EPG: ...",
     val epgRevision: Int = 0,
+    // Changes once a minute, so "now playing" and the progress bars move on also when nothing is pressed
+    val clockMinute: Long = 0L,
     val servers: List<RuntimeServerState> = emptyList(),
     val activeServerId: String? = null,
     val selectedCategoryId: String = "*",
@@ -267,7 +271,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         applyAppThemePreset(settings.themeId)
         player.applySettings(settings)
         recorder.customDirPath = settings.recordingFolderPath
-        settings.customXmltvUrls.forEach { epgEngine.addCustomXmltvUrl(it) }
+        epgEngine.setCustomXmltvUrls(settings.customXmltvUrls)
 
         epgEngine.onEpgUpdated = { status ->
             viewModelScope.launch {
@@ -316,7 +320,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
 
         if (startupServerId != null) {
-            connectServer(startupServerId, autoOpenLastChannel = true)
+            // Right after the TV turns on the network is often not ready yet
+            connectServer(startupServerId, autoOpenLastChannel = true, retries = 3)
         }
 
         viewModelScope.launch {
@@ -330,6 +335,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (tick % 10 == 0) {
                     checkRemindersAndScheduledRecordings()
+                }
+                if (appVisible) {
+                    val minute = System.currentTimeMillis() / 60_000L
+                    if (minute != _ui.value.clockMinute) _ui.value = _ui.value.copy(clockMinute = minute)
+                    if (tick % 60 == 0 && _ui.value.appSettings.autoSyncEpg && epgEngine.isSyncDue()) syncEpg(false)
                 }
                 val endMs = _ui.value.sleepTimerEndMs
                 if (endMs > 0L) {
@@ -524,6 +534,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteServer(serverId: String) {
         providers.remove(serverId)
+        epgEngine.removeServerGuide(serverId)
         val remaining = _ui.value.servers.filterNot { it.profile.id == serverId }
         storage.saveServers(remaining.map { it.profile })
         val cur = storage.loadSettings()
@@ -538,6 +549,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun disconnectServer(serverId: String) {
         providers.remove(serverId)
+        epgEngine.removeServerGuide(serverId)
         if (_ui.value.nowPlaying?.serverId == serverId) stopPlayback()
         updateServerState(serverId) {
             it.copy(
@@ -588,7 +600,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun connectServer(serverId: String, autoOpenLastChannel: Boolean = true) {
+    fun connectServer(serverId: String, autoOpenLastChannel: Boolean = true, retries: Int = 0) {
         val st = _ui.value.servers.firstOrNull { it.profile.id == serverId } ?: return
         if (st.busy) return
         val p = st.profile
@@ -632,6 +644,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val liveCats = provider.getCategories("live")
                 val liveChs = provider.getLiveChannels("*")
 
+                followRenamedChannels(serverId, provider.renamedChannelIds)
                 providers[serverId] = provider
                 updateServerState(serverId) {
                     it.copy(
@@ -725,6 +738,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
 
+                    if (_ui.value.appSettings.autoSyncEpg && providers[serverId] === provider) {
+                        launch {
+                            // The picture first: a big guide takes the whole line
+                            delay(3_000L)
+                            if (providers[serverId] !== provider) return@launch
+                            val typed = p.customEpgUrl.trim()
+                            epgEngine.setServerGuide(serverId, if (typed.isNotEmpty()) listOf(typed) else provider.providerEpgUrls)
+                            retriggerLiveEpgSearchIfActive()
+                        }
+                    }
+
                     val bulk = runCatching { provider.fetchBulkProviderEpg() }.getOrDefault(emptyMap())
                     if (bulk.isNotEmpty() && providers[serverId] === provider) {
                         epgEngine.setBulkProviderPrograms(serverId, bulk)
@@ -732,13 +756,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         retriggerLiveEpgSearchIfActive()
                     }
 
-                    // Quietly pre-index archive EPG in background 4s after connect so Archive search is instant!
-                    delay(4_000L)
+                    // Quietly pre-index archive EPG in the background so Archive search is instant
+                    delay(15_000L)
                     if (providers[serverId] === provider) {
                         prewarmArchiveCatchupCache(targetServerId = serverId)
                     }
                 }
             } catch (t: Throwable) {
+                if (retries > 0 && t is IOException) {
+                    delay(5_000L)
+                    updateServerState(serverId) { it.copy(busy = false) }
+                    connectServer(serverId, autoOpenLastChannel, retries - 1)
+                    return@launch
+                }
                 updateServerState(serverId) {
                     it.copy(connected = false, busy = false, connectProgress = 0f, statusText = "Error: ${t.message ?: t.javaClass.simpleName}")
                 }
@@ -748,6 +778,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         }
+    }
+
+    /** Moves everything that was saved for the channels of a list to the ids they have now. */
+    private fun followRenamedChannels(serverId: String, renamed: Map<String, String>) {
+        if (renamed.isEmpty()) return
+        val byKey = renamed.entries.associate { (old, new) -> "$serverId|$old" to "$serverId|$new" }
+        fun moved(key: String) = byKey[key] ?: key
+        fun <T> ifChanged(old: T, new: T, save: (T) -> Unit): T = new.also { if (new != old) save(new) }
+
+        val st = _ui.value
+        val saved = storage.loadSettings()
+        val settings = ifChanged(
+            saved,
+            saved.copy(
+                recentChannelKeys = saved.recentChannelKeys.map(::moved),
+                lastChannelByServer = saved.lastChannelByServer.mapValues { (srv, id) -> if (srv == serverId) renamed[id] ?: id else id }
+            )
+        ) { storage.saveSettings(it) }
+        epgEngine.renameOverrides(byKey)
+        _ui.value = st.copy(
+            appSettings = settings,
+            recentChannelKeys = settings.recentChannelKeys,
+            favorites = ifChanged(st.favorites, st.favorites.map(::moved).toSet()) { storage.saveFavorites(it) },
+            hiddenChannels = ifChanged(st.hiddenChannels, st.hiddenChannels.map(::moved).toSet()) { storage.saveHiddenChannels(it) },
+            customGroups = ifChanged(st.customGroups, st.customGroups.map { it.copy(channelKeys = it.channelKeys.map(::moved)) }) {
+                storage.saveCustomGroups(it)
+            },
+            scheduledRecordings = ifChanged(
+                st.scheduledRecordings,
+                st.scheduledRecordings.map { it.copy(channelKey = moved(it.channelKey), channelId = moved(it.channelKey).substringAfter('|')) }
+            ) { storage.saveScheduledRecordings(it) },
+            reminders = ifChanged(
+                st.reminders,
+                st.reminders.map { it.copy(channelKey = moved(it.channelKey), channelId = moved(it.channelKey).substringAfter('|')) }
+            ) { storage.saveReminders(it) }
+        )
     }
 
     private fun updateServerState(serverId: String, transform: (RuntimeServerState) -> RuntimeServerState) {
@@ -979,7 +1045,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             baseList
         } else {
             val epgHits = state.liveSearchEpgHits
-            val now = System.currentTimeMillis() - activeSrv.profile.epgOffsetMinutes * 60_000L
+            val now = System.currentTimeMillis()
             val matched = ArrayList<Pair<Int, ChannelItem>>()
             for (ch in baseList) {
                 val hay = "${ch.name} ${ch.categoryName}".lowercase(Locale.ROOT)
@@ -1025,7 +1091,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val srv = _ui.value.servers.firstOrNull { it.profile.id == channel.serverId }
         val offset = srv?.profile?.epgOffsetMinutes ?: 0
         val res = epgEngine.resolve(offset, channel)
-        if (res.matchType == "None") {
+        val now = System.currentTimeMillis()
+        if (res.programs.none { it.isLiveAt(now) }) {
             val prov = providers[channel.serverId] ?: return
             focusEpgJob?.cancel()
             focusEpgJob = viewModelScope.launch {
@@ -1088,7 +1155,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val srv = _ui.value.servers.firstOrNull { it.profile.id == channel.serverId }
         val res = epgEngine.resolve(srv?.profile?.epgOffsetMinutes ?: 0, channel)
         val nowProg = res.programs.firstOrNull {
-            it.isLiveAt(System.currentTimeMillis() - res.effectiveOffset(srv?.profile?.epgOffsetMinutes ?: 0) * 60_000L)
+            it.isLiveAt(System.currentTimeMillis())
         }
 
         startPlaying(NowPlaying.Live(channel, subtitle = nowProg?.title ?: channel.categoryName))
@@ -1167,7 +1234,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is NowPlaying.Radio -> prov.resolveRadioUrl(target.station)
             is NowPlaying.Movie -> prov.resolveVodUrl(target.item)
             is NowPlaying.Episode -> prov.resolveEpisodeUrl(target.episode)
-            is NowPlaying.Catchup -> prov.resolveCatchupUrl(target.channel, target.program)
+            is NowPlaying.Catchup -> prov.resolveCatchupUrl(target.channel, target.program.original())
                 ?: throw IllegalStateException("Catchup URL not supported by this server")
             is NowPlaying.Recording -> error("handled above")
         }
@@ -1362,13 +1429,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val offset = srv?.profile?.epgOffsetMinutes ?: 0
         val res = epgEngine.resolve(offset, channel)
         val now = System.currentTimeMillis()
-        val effOffsetMs = res.effectiveOffset(offset) * 60_000L
+        val serverShiftMs = offset * 60_000L
         val archiveHorizonMs = (channel.archiveHours.takeIf { it > 0 } ?: 72) * 3_600_000L
         val xmltvPast = res.programs
             .filter {
                 !com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderProgramTitle(it.title) &&
-                    it.startUtcMs <= (now - effOffsetMs) &&
-                    it.endUtcMs >= (now - effOffsetMs - archiveHorizonMs)
+                    it.startUtcMs <= now &&
+                    it.endUtcMs >= now - archiveHorizonMs
             }
             .sortedByDescending { it.startUtcMs }
 
@@ -1382,7 +1449,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         val cachedPast = archiveCatchupCache[channel.uniqueKey]
         if (!cachedPast.isNullOrEmpty() && !com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderCatchupList(cachedPast)) {
-            _ui.value = _ui.value.copy(catchupPrograms = cachedPast)
+            _ui.value = _ui.value.copy(catchupPrograms = cachedPast.map { it.shifted(serverShiftMs) })
         }
 
         val prov = providers[channel.serverId]
@@ -1399,7 +1466,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     provIsPlaceholder && xmltvPast.isNotEmpty() -> {
                         // Replace TimeShift placeholders with real XMLTV programs while attaching the overlapping Stalker slot's providerProgramId/providerCmd!
                         xmltvPast.map { xp ->
-                            val slot = findBestOverlappingProviderSlot(provPast, xp)
+                            val slot = findBestOverlappingProviderSlot(provPast, xp.original())
                             if (slot != null) {
                                 xp.copy(
                                     providerProgramId = slot.providerProgramId.ifBlank { xp.providerProgramId },
@@ -1408,7 +1475,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             } else xp
                         }
                     }
-                    provPast.isNotEmpty() -> provPast
+                    provPast.isNotEmpty() -> provPast.map { it.shifted(serverShiftMs) }
                     else -> xmltvPast
                 }
                 _ui.value = _ui.value.copy(catchupLoading = false, catchupPrograms = merged)
@@ -1557,7 +1624,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         archivePrewarmJob?.cancel()
         archivePrewarmJob = viewModelScope.launch(Dispatchers.IO) {
-            val gate = Semaphore(if (prov.type == SourceType.XTREAM) 6 else 4)
+            // Nobody waits for this, and many requests at once make some servers block the user
+            val gate = Semaphore(2)
             var updatedAny = false
             coroutineScope {
                 uncached.map { ch ->
@@ -1567,7 +1635,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             if (_ui.value.archiveSearchingEpg || archiveCatchupCache.containsKey(ch.uniqueKey)) return@withPermit
                             val progs = withTimeoutOrNull(9_000L) {
                                 runCatching { prov.fetchCatchupProgramsForIndex(ch) }.getOrNull()
-                            } ?: emptyList()
+                            }
+                            delay(250)
+                            if (progs == null) return@withPermit
                             archiveCatchupCache[ch.uniqueKey] = progs
                             updatedAny = true
                             if (progs.isNotEmpty() && !com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderCatchupList(progs)) {
@@ -1626,7 +1696,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         archiveEpgSearchJob = viewModelScope.launch {
             try {
                 if (!immediate) delay(200)
-                val checkNow = System.currentTimeMillis() - srv.profile.epgOffsetMinutes * 60_000L
+                // The archive answers of the server are kept with its own times
+                val shiftMs = srv.profile.epgOffsetMinutes * 60_000L
+                val checkNow = System.currentTimeMillis() - shiftMs
 
                 // Phase 1 (<20ms): Instant search across RAM/Disk archive cache + XMLTV/Provider EPG!
                 val mergedHits = ConcurrentHashMap<String, EpgProgram>()
@@ -1642,7 +1714,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     for (ch in allArchive) {
                         val cached = archiveCatchupCache[ch.uniqueKey] ?: continue
                         val hit = com.chosenplayer.tv.epg.EpgEngine.pickBestArchiveProgram(cached, tokens, checkNow)
-                        if (hit != null) out[ch.uniqueKey] = hit
+                        if (hit != null) out[ch.uniqueKey] = hit.shifted(shiftMs)
                     }
 
                     // Smart Priority Order for uncached channels:
@@ -1670,7 +1742,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (_ui.value.archiveSearchQuery.trim() != trimmed) return@launch
                 _ui.value = _ui.value.copy(archiveSearchEpgHits = LinkedHashMap(mergedHits))
 
-                // Phase 2: High-Speed Continuous Worker Pool (Semaphore 10/12 + 9s per-channel cap, zero lockstep stalls!)
+                // Phase 2: ask the server about the channels that are still unknown, a few at a time
                 val prov = providers[srv.profile.id]
                 if (prov != null && toScan.isNotEmpty()) {
                     val lang = _ui.value.language
@@ -1678,7 +1750,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val total = toScan.size
                     val doneCount = AtomicInteger(0)
                     val lastUiUpdateMs = java.util.concurrent.atomic.AtomicLong(0L)
-                    val gate = Semaphore(if (prov.type == SourceType.XTREAM) 12 else 8)
+                    val gate = Semaphore(5)
 
                     _ui.value = _ui.value.copy(archiveScanStatus = "$scanLabel (0/$total)...")
                     withContext(Dispatchers.IO) {
@@ -1689,15 +1761,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                         if (_ui.value.archiveSearchQuery.trim() != trimmed) return@withPermit
                                         val progs = withTimeoutOrNull(9_000L) {
                                             runCatching { prov.fetchCatchupProgramsForIndex(ch) }.getOrNull()
-                                        } ?: emptyList()
-                                        archiveCatchupCache[ch.uniqueKey] = progs
+                                        }.also { if (it != null) archiveCatchupCache[ch.uniqueKey] = it } ?: emptyList()
                                         if (progs.isNotEmpty() && !com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderCatchupList(progs)) {
                                             epgEngine.mergeProviderPrograms(ch.serverId, ch.id, progs)
                                         }
                                         val hit = com.chosenplayer.tv.epg.EpgEngine.pickBestArchiveProgram(progs, tokens, checkNow)
                                         val foundHit = hit != null
                                         if (hit != null) {
-                                            mergedHits[ch.uniqueKey] = hit
+                                            mergedHits[ch.uniqueKey] = hit.shifted(shiftMs)
                                         }
                                         val done = doneCount.incrementAndGet()
                                         val nowMs = System.currentTimeMillis()
@@ -1799,11 +1870,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     for (ch in srv.liveChannels) {
                         if (!ch.isSports) continue
                         val res = epgEngine.resolve(off, ch)
-                        val shift = res.effectiveOffset(off)
-                        val check = now - shift * 60_000L
-                        val cur = res.programs.firstOrNull { it.isLiveAt(check) }
-                        val nxt = res.programs.firstOrNull { it.startUtcMs > check }
-                        out.add(SportsGuideRow(srv.profile.id, srv.profile.name, ch, cur, nxt, res.sourceLabel, shift))
+                        val cur = res.programs.firstOrNull { it.isLiveAt(now) }
+                        val nxt = res.programs.firstOrNull { it.startUtcMs > now }
+                        out.add(SportsGuideRow(srv.profile.id, srv.profile.name, ch, cur, nxt, res.sourceLabel))
                     }
                 }
                 out.sortWith(compareByDescending<SportsGuideRow> { it.current != null }.thenBy { it.channel.countryHint }.thenBy { it.channel.name })
@@ -2956,7 +3025,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ==================== v2.0 PLAYER SETTINGS, PARENTAL PIN & BACKUP/RESTORE ====================
 
     fun updatePlayerSettings(transform: (AppSettings) -> AppSettings) {
-        val updated = transform(_ui.value.appSettings)
+        // The saved ones: the language, the theme and the last channel are saved without going through here
+        val updated = transform(storage.loadSettings())
         storage.saveSettings(updated)
         player.applySettings(updated)
         _ui.value = _ui.value.copy(appSettings = updated)
@@ -3039,7 +3109,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         player.applySettings(bundle.settings)
         recorder.customDirPath = bundle.settings.recordingFolderPath
         epgEngine.replaceManualOverrides(bundle.epgOverrides)
-        bundle.settings.customXmltvUrls.forEach { epgEngine.addCustomXmltvUrl(it) }
+        epgEngine.setCustomXmltvUrls(bundle.settings.customXmltvUrls)
         _ui.value = _ui.value.copy(
             appSettings = bundle.settings,
             themeId = bundle.settings.themeId,
@@ -3128,11 +3198,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun addCustomXmltvUrl(url: String) {
         val clean = url.trim()
         if (!clean.startsWith("http", ignoreCase = true)) return
-        epgEngine.addCustomXmltvUrl(clean)
         updatePlayerSettings { s ->
             if (clean in s.customXmltvUrls) s else s.copy(customXmltvUrls = s.customXmltvUrls + clean)
         }
-        syncEpg(force = true)
+        epgEngine.setCustomXmltvUrls(_ui.value.appSettings.customXmltvUrls)
+        syncEpg(force = false)
+    }
+
+    fun removeCustomXmltvUrl(url: String) {
+        updatePlayerSettings { s -> s.copy(customXmltvUrls = s.customXmltvUrls - url) }
+        epgEngine.setCustomXmltvUrls(_ui.value.appSettings.customXmltvUrls)
+        _ui.value = _ui.value.copy(epgRevision = _ui.value.epgRevision + 1)
+    }
+
+    // ==================== START WITH THE TV ====================
+
+    /** Since Android 10 an app may open by itself only when the user allows it to appear on top of other apps. */
+    fun canStartOnBoot(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(getApplication())
+
+    fun toggleAutoStartOnBoot() {
+        val on = !_ui.value.appSettings.autoStartOnBoot
+        updatePlayerSettings { it.copy(autoStartOnBoot = on) }
+        if (on && !canStartOnBoot()) askToStartOnBoot()
+    }
+
+    fun askToStartOnBoot() {
+        val app = getApplication<Application>()
+        val screen = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${app.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val opened = runCatching { app.startActivity(screen) }.isSuccess
+        val text = if (opened) "Allow Chosen Player to appear on top of other apps, then come back"
+        else "This TV does not let apps open by themselves"
+        _ui.value = _ui.value.copy(statusBanner = Loc.t(text, _ui.value.language))
     }
 
     // ==================== v2.1 SCHEDULED RECORDINGS, REMINDERS & RECORDING FOLDER ====================

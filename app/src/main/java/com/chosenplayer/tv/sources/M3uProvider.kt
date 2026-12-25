@@ -5,6 +5,7 @@ import com.chosenplayer.tv.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import java.security.MessageDigest
 
 class M3uProvider(
     private val serverId: String,
@@ -18,6 +19,9 @@ class M3uProvider(
 
     private var channels: List<ChannelItem> = emptyList()
     private var categories: List<CategoryInfo> = emptyList()
+
+    override var renamedChannelIds: Map<String, String> = emptyMap()
+        private set
 
     override suspend fun connect(onProgress: (String) -> Unit) {
         onProgress("Downloading M3U playlist...")
@@ -43,6 +47,8 @@ class M3uProvider(
 
         var pendingExtinf: String? = null
         var idx = 0
+        val renamed = HashMap<String, String>()
+        val sameChannel = HashMap<String, Int>()
 
         for (raw in lines) {
             val line = raw.trim()
@@ -72,11 +78,17 @@ class M3uProvider(
             val name = ext.substringAfterLast(',', "").trim().ifBlank { tvgName.ifBlank { "Channel $idx" } }
             val catchupDays = attr(ext, "catchup-days").toIntOrNull() ?: attr(ext, "tvg-rec").toIntOrNull() ?: 0
 
+            // Until version 2.14 the id was the place in the list, so favorites moved to other channels when the list changed
+            val base = stableId(name, group, tvgId)
+            val copy = sameChannel.merge(base, 1, Int::plus)!!
+            val id = if (copy == 1) base else "$base-$copy"
+            renamed["m3u_$idx"] = id
+
             catNames.add(group)
             out.add(
                 ChannelItem(
                     serverId = serverId,
-                    id = "m3u_$idx",
+                    id = id,
                     name = name,
                     categoryId = group,
                     categoryName = group,
@@ -93,8 +105,14 @@ class M3uProvider(
             )
         }
         providerEpgUrls = epgUrls.toList()
+        renamedChannelIds = renamed
         channels = out
         categories = catNames.map { CategoryInfo(id = it, name = it, mediaType = "live") }
+    }
+
+    private fun stableId(name: String, group: String, tvgId: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest("$name\n$group\n$tvgId".toByteArray())
+        return "m3u-" + digest.take(6).joinToString("") { "%02x".format(it) }
     }
 
     private fun attr(extinf: String, key: String): String {

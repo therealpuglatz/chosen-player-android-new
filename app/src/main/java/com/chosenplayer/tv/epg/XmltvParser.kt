@@ -3,6 +3,7 @@ package com.chosenplayer.tv.epg
 import android.util.Xml
 import com.chosenplayer.tv.model.EpgProgram
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 import java.io.BufferedInputStream
 import java.io.InputStream
 import java.util.Calendar
@@ -19,6 +20,11 @@ data class XmltvChannelEntry(
 )
 
 object XmltvParser {
+    // A server with thousands of channels can send a guide that does not fit in the memory of a TV
+    private const val MAX_PROGRAMS = 150_000
+    private const val MAX_DESCRIPTION = 600
+    private const val DESCRIPTIONS_BUDGET = 10_000_000
+
     fun parseStream(
         rawStream: InputStream,
         sourceName: String,
@@ -49,8 +55,11 @@ object XmltvParser {
         var progDesc = ""
         var progCat = ""
 
+        var programCount = 0
+        var descriptionsLeft = DESCRIPTIONS_BUDGET
+
         var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
+        while (event != XmlPullParser.END_DOCUMENT && programCount < MAX_PROGRAMS) {
             when (event) {
                 XmlPullParser.START_TAG -> {
                     when (parser.name) {
@@ -92,7 +101,10 @@ object XmltvParser {
                             }
                         }
                         "title" -> if (progChannelId != null && progTitle.isEmpty()) progTitle = safeNextText(parser).trim()
-                        "desc" -> if (progChannelId != null && progDesc.isEmpty()) progDesc = safeNextText(parser).trim()
+                        "desc" -> if (progChannelId != null && progDesc.isEmpty() && descriptionsLeft > 0) {
+                            progDesc = safeNextText(parser).trim().take(MAX_DESCRIPTION)
+                            descriptionsLeft -= progDesc.length
+                        }
                         "category" -> if (progChannelId != null && progCat.isEmpty()) progCat = safeNextText(parser).trim()
                     }
                 }
@@ -120,13 +132,20 @@ object XmltvParser {
                                         sourceLabel = sourceName
                                     )
                                 )
+                                programCount++
                             }
                             progChannelId = null
                         }
                     }
                 }
             }
-            event = parser.next()
+            event = try {
+                parser.next()
+            } catch (e: XmlPullParserException) {
+                // Many servers send a guide with one broken line: use what came before it
+                if (programCount == 0) throw e
+                break
+            }
         }
 
         for (entry in channels.values) {
@@ -146,17 +165,18 @@ object XmltvParser {
     private fun parseXmltvTime(raw: String?): Long {
         if (raw.isNullOrBlank()) return 0L
         val s = raw.trim()
-        if (s.length < 14) return 0L
+        val digits = s.takeWhile { it.isDigit() }.length
+        if (digits < 12) return 0L
         return try {
             val year = s.substring(0, 4).toInt()
             val month = s.substring(4, 6).toInt() - 1
             val day = s.substring(6, 8).toInt()
             val hour = s.substring(8, 10).toInt()
             val min = s.substring(10, 12).toInt()
-            val sec = s.substring(12, 14).toInt()
+            val sec = if (digits >= 14) s.substring(12, 14).toInt() else 0
 
             var offsetMin = 0
-            val rest = s.substring(14).trim()
+            val rest = s.substring(minOf(digits, 14)).trim()
             if (rest.length >= 5 && (rest[0] == '+' || rest[0] == '-')) {
                 val sign = if (rest[0] == '-') -1 else 1
                 val oh = rest.substring(1, 3).toIntOrNull() ?: 0

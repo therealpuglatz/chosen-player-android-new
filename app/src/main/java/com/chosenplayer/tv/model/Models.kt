@@ -132,8 +132,16 @@ data class EpgProgram(
     val category: String = "",
     val sourceLabel: String = "",
     val providerProgramId: String = "",
-    val providerCmd: String = ""
+    val providerCmd: String = "",
+    // How far the user moved the guide. Already included in the start and the end.
+    val shiftMs: Long = 0L
 ) {
+    fun shifted(byMs: Long): EpgProgram =
+        if (byMs == 0L) this else copy(startUtcMs = startUtcMs + byMs, endUtcMs = endUtcMs + byMs, shiftMs = shiftMs + byMs)
+
+    /** The times the guide itself gave. Servers know their archive by these. */
+    fun original(): EpgProgram = shifted(-shiftMs)
+
     fun isLiveAt(nowUtcMs: Long): Boolean = startUtcMs <= nowUtcMs && endUtcMs > nowUtcMs
     fun progressAt(nowUtcMs: Long): Float {
         val dur = (endUtcMs - startUtcMs).coerceAtLeast(1L)
@@ -158,15 +166,14 @@ data class EpgOverride(
     val offsetMinutes: Int = 0
 )
 
+/** The guide of one channel. The times are the ones to show: the shift the user chose is already included. */
 data class EpgResolution(
     val programs: List<EpgProgram> = emptyList(),
     val sourceLabel: String = "",
     val matchType: String = "None",
     val matchedXmltvId: String = "",
-    val matchedXmltvName: String = "",
-    val extraOffsetMinutes: Int = 0
+    val matchedXmltvName: String = ""
 ) {
-    fun effectiveOffset(serverOffsetMinutes: Int): Int = serverOffsetMinutes + extraOffsetMinutes
     companion object {
         val EMPTY = EpgResolution()
     }

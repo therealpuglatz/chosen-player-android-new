@@ -680,7 +680,7 @@ fun FullscreenControlsOverlay(
                             val epg = remember(ch.uniqueKey, appState.epgRevision) {
                                 vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
                             }
-                            val nowCheck = System.currentTimeMillis() - epg.effectiveOffset(activeServer.profile.epgOffsetMinutes) * 60_000L
+                            val nowCheck = System.currentTimeMillis()
                             val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
 
                             val mod = if (ch.uniqueKey == focusChKey) {
@@ -764,7 +764,7 @@ fun FullscreenControlsOverlay(
             val epg = remember(ch?.uniqueKey, appState.epgRevision) {
                 ch?.let { vm.epgEngine.resolve(srvOffset, it) }
             }
-            val checkMs = System.currentTimeMillis() - (epg?.effectiveOffset(srvOffset) ?: 0) * 60_000L
+            val checkMs = System.currentTimeMillis()
             val curProg = epg?.programs?.firstOrNull { it.isLiveAt(checkMs) }
             val nextProg = epg?.programs?.firstOrNull { it.startUtcMs > checkMs }
 

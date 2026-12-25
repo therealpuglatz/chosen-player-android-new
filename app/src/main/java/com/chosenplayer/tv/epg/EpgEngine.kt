@@ -15,40 +15,46 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-class EpgEngine(private val storage: AppStorage) {
-    private data class IndexedEntry(
-        val entry: XmltvChannelEntry,
-        val normalizedName: String,
-        val country: String,
-        val numbersKey: String
-    )
-
+class EpgEngine(
+    private val storage: AppStorage,
+    private val sources: List<EpgSourceConfig> = storage.loadBundledEpgSources()
+) {
     private val syncMutex = Mutex()
     private val epgCacheDir = File(storage.cacheDir, "epg").apply { mkdirs() }
 
-    val sources: MutableList<EpgSourceConfig> = storage.loadBundledEpgSources().toMutableList()
+    private class CachedResolution(val serverOffsetMinutes: Int, val resolution: EpgResolution)
+
+    private val customSources = CopyOnWriteArrayList<EpgSourceConfig>()
     private val overrides = ConcurrentHashMap<String, EpgOverride>().apply {
         putAll(storage.loadEpgOverrides())
     }
     private val providerEpg = ConcurrentHashMap<String, ConcurrentHashMap<String, List<EpgProgram>>>()
     private val loadedSources = ConcurrentHashMap<String, Map<String, XmltvChannelEntry>>()
-    private val matchCache = ConcurrentHashMap<String, EpgResolution>()
+    private val matchCache = ConcurrentHashMap<String, CachedResolution>()
+
+    // The guide that belongs to one server: typed by the user, or named by the server itself
+    private val serverGuideUrls = ConcurrentHashMap<String, List<String>>()
+    private val serverGuides = ConcurrentHashMap<String, GuideIndex>()
     private val autoRegionRequested = ConcurrentHashMap<String, Boolean>()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile var onEpgUpdated: ((String) -> Unit)? = null
 
-    @Volatile private var byExactId: Map<String, XmltvChannelEntry> = emptyMap()
-    @Volatile private var byNormalized: Map<String, List<XmltvChannelEntry>> = emptyMap()
-    @Volatile private var byAlias: Map<String, List<XmltvChannelEntry>> = emptyMap()
-    @Volatile private var byToken: Map<String, List<IndexedEntry>> = emptyMap()
+    init {
+        bgScope.launch { deleteOldFiles() }
+    }
+
+    @Volatile private var index: GuideIndex = GuideIndex.EMPTY
+    @Volatile private var nextSyncAtMs: Long = 0L
     @Volatile var totalIndexedChannels: Int = 0
         private set
     @Volatile var loadedSourceCount: Int = 0
@@ -91,18 +97,25 @@ class EpgEngine(private val storage: AppStorage) {
         }
     }
 
+    /** The guides on the TV are old, or some of them did not arrive last time. */
+    fun isSyncDue(): Boolean = System.currentTimeMillis() >= nextSyncAtMs
+
     suspend fun syncEnabledSources(force: Boolean = false, onStatus: (String) -> Unit = {}) {
         syncMutex.withLock {
             // Prioritize fast gzipped epgshare01 / iptv-epg feeds (Sports, US, UK, IL) BEFORE slower feeds
-            val enabled = sources
+            val bundled = sources
                 .filter { it.Enabled && it.Url.startsWith("http") }
                 .sortedWith(
                     compareBy<EpgSourceConfig> { if (it.Url.contains("epgshare01", true)) 0 else if (it.Url.endsWith(".gz", true)) 1 else 2 }
                         .thenBy { it.Priority }
                 )
                 .take(10)
+            // Loaded for a country of one of the channels: these get old too
+            val byRegion = sources.filter { loadedSources.containsKey(it.Url) }
+            val enabled = (customSources + bundled + byRegion).distinctBy { it.Url }
 
             val doneCount = AtomicInteger(0)
+            val failed = AtomicInteger(0)
             val total = enabled.size
             val gate = Semaphore(4)
 
@@ -110,121 +123,136 @@ class EpgEngine(private val storage: AppStorage) {
                 enabled.map { src ->
                     async(Dispatchers.IO) {
                         gate.withPermit {
-                            val data = withTimeoutOrNull(20_000L) {
-                                runCatching { downloadAndParse(src, force) }.getOrNull()
-                            }
-                            if (!data.isNullOrEmpty()) {
-                                loadedSources[src.Url] = data
-                                synchronized(this@EpgEngine) {
-                                    rebuildIndex()
-                                }
-                            }
-                            val done = doneCount.incrementAndGet()
-                            loadedSourceCount = loadedSources.size
-                            onStatus("EPG ($done/$total): $totalIndexedChannels ch")
+                            if (!load(src, force)) failed.incrementAndGet()
+                            onStatus("EPG (${doneCount.incrementAndGet()}/$total): $totalIndexedChannels ch")
                         }
                     }
                 }.awaitAll()
             }
+            for (serverId in serverGuideUrls.keys) {
+                if (!loadServerGuide(serverId, force)) failed.incrementAndGet()
+            }
 
-            loadedSourceCount = loadedSources.size
-            onStatus("EPG: $totalIndexedChannels ch ($loadedSourceCount src)")
+            nextSyncAtMs = System.currentTimeMillis() + if (failed.get() == 0) MAX_AGE_MS else RETRY_AFTER_MS
+            onStatus(statusText())
         }
     }
 
-    private suspend fun downloadAndParse(cfg: EpgSourceConfig, force: Boolean): Map<String, XmltvChannelEntry> =
-        withContext(Dispatchers.IO) {
-            val hash = md5(cfg.Url)
-            val cacheFile = File(epgCacheDir, "$hash.xml.bin")
-            val fresh = cacheFile.exists() && !force && (System.currentTimeMillis() - cacheFile.lastModified()) < 6L * 3600_000L
-            if (!fresh) {
-                val req = Request.Builder()
-                    .url(cfg.Url)
-                    .header("User-Agent", "ChosenPlayer/1.8 (AndroidTV)")
-                    .build()
-                SharedHttp.client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext emptyMap()
-                    val body = resp.body ?: return@withContext emptyMap()
-                    cacheFile.outputStream().use { out -> body.byteStream().copyTo(out) }
-                }
-            }
-            cacheFile.inputStream().use { inp ->
-                XmltvParser.parseStream(inp, cfg.Name, cfg.CountryCode, cfg.Priority)
-            }
+    private fun statusText() = "EPG: $totalIndexedChannels ch ($loadedSourceCount src)"
+
+    /** Returns false when there is nothing to show from this source. */
+    private fun load(src: EpgSourceConfig, force: Boolean): Boolean {
+        if (!force && loadedSources.containsKey(src.Url) && isFresh(cacheFile(src.Url))) return true
+        val data = runCatching { downloadAndParse(src, force, useOldFile = !loadedSources.containsKey(src.Url)) }.getOrNull()
+        if (data.isNullOrEmpty()) return false
+        loadedSources[src.Url] = data
+        rebuildIndex()
+        return isFresh(cacheFile(src.Url))
+    }
+
+    /** The guide of one server. It is used only for the channels of that server, because two servers may use the same ids. */
+    suspend fun setServerGuide(serverId: String, urls: List<String>) {
+        val clean = urls.map { it.trim() }.filter { it.startsWith("http", ignoreCase = true) }.distinct().take(3)
+        if (clean.isEmpty()) {
+            removeServerGuide(serverId)
+            return
         }
+        if (serverGuideUrls.put(serverId, clean) != clean) serverGuides.remove(serverId)
+        val ok = withContext(Dispatchers.IO) { loadServerGuide(serverId, force = false) }
+        if (!ok) nextSyncAtMs = minOf(nextSyncAtMs, System.currentTimeMillis() + RETRY_AFTER_MS)
+        onEpgUpdated?.invoke(statusText())
+    }
 
-    private fun rebuildIndex() {
-        val newExact = HashMap<String, XmltvChannelEntry>(4096)
-        val newNorm = HashMap<String, MutableList<XmltvChannelEntry>>(4096)
-        val newAlias = HashMap<String, MutableList<XmltvChannelEntry>>(512)
-        val newToken = HashMap<String, MutableList<IndexedEntry>>(4096)
+    fun removeServerGuide(serverId: String) {
+        serverGuideUrls.remove(serverId)
+        if (serverGuides.remove(serverId) != null) matchCache.clear()
+    }
 
-        val entries = loadedSources.values.flatMap { it.values }
-            .filter { it.programs.isNotEmpty() }
-            .sortedBy { it.priority }
+    private fun loadServerGuide(serverId: String, force: Boolean): Boolean {
+        val urls = serverGuideUrls[serverId] ?: return true
+        if (!force && serverGuides.containsKey(serverId) && urls.all { isFresh(cacheFile(it)) }) return true
+        val loaded = urls.mapIndexedNotNull { i, url ->
+            runCatching { downloadAndParse(EpgSourceConfig(Name = "Server guide", Url = url, Priority = i), force) }.getOrNull()
+        }
+        val guide = GuideIndex.build(loaded.flatMap { it.values })
+        if (guide.entries.isEmpty()) return false
+        // The server was disconnected or edited in the meantime
+        if (serverGuideUrls[serverId] !== urls) return true
+        serverGuides[serverId] = guide
+        matchCache.clear()
+        return urls.all { isFresh(cacheFile(it)) }
+    }
 
-        for (entry in entries) {
-            val lowId = entry.channelId.lowercase(Locale.ROOT)
-            newExact.putIfAbsent(lowId, entry)
-            val cleanId = lowId.substringBefore('.')
-            if (cleanId.isNotEmpty()) newExact.putIfAbsent(cleanId, entry)
+    private fun cacheFile(url: String) = File(epgCacheDir, "${md5(url)}.xml.bin")
 
-            val names = ArrayList<String>(if (entry.displayNames.isNotEmpty()) entry.displayNames else listOf(entry.channelId)).apply {
-                if (cleanId.length >= 2) add(cleanId.replace('_', ' ').replace('-', ' '))
-            }
-            val country = if (entry.countryCode.isNotEmpty() && !entry.countryCode.equals("ALL", ignoreCase = true)) {
-                entry.countryCode.uppercase(Locale.ROOT)
-            } else {
-                ChannelNormalizer.detectCountry(names.first(), "", entry.channelId)
-            }
+    private fun isFresh(file: File) = file.exists() && System.currentTimeMillis() - file.lastModified() < MAX_AGE_MS
 
-            var primaryNorm = ""
-            for (dn in names) {
-                val norm = ChannelNormalizer.normalize(dn)
-                if (norm.isEmpty()) continue
-                if (primaryNorm.isEmpty()) primaryNorm = norm
-                for (cand in ChannelNormalizer.getNormalizedCandidates(norm, country)) {
-                    val nb = newNorm.getOrPut(cand) { ArrayList() }
-                    if (!nb.contains(entry)) nb.add(entry)
-                    val alias = ChannelNormalizer.getCanonicalAlias(cand, country)
-                    if (alias.isNotEmpty()) {
-                        val ab = newAlias.getOrPut(alias) { ArrayList() }
-                        if (!ab.contains(entry)) ab.add(entry)
+    private fun downloadAndParse(cfg: EpgSourceConfig, force: Boolean, useOldFile: Boolean = true): Map<String, XmltvChannelEntry> {
+        val file = cacheFile(cfg.Url)
+        if (force || !isFresh(file)) {
+            // Without a new file the old one is still better than an empty guide
+            runCatching { download(cfg.Url, file) }.onFailure { if (!useOldFile || !file.exists()) throw it }
+        }
+        return try {
+            file.inputStream().use { XmltvParser.parseStream(it, cfg.Name, cfg.CountryCode, cfg.Priority) }
+                .also { if (it.isEmpty()) file.delete() }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+    private fun download(url: String, target: File) {
+        val part = File.createTempFile("guide", ".part", epgCacheDir)
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "ChosenPlayer/1.8 (AndroidTV)")
+                .build()
+            guideClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val body = resp.body ?: throw IOException("Empty response")
+                part.outputStream().use { out ->
+                    val input = body.byteStream()
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_GUIDE_BYTES) throw IOException("The guide is too large")
+                        out.write(buffer, 0, n)
                     }
                 }
             }
-
-            if (primaryNorm.length >= 3) {
-                val item = IndexedEntry(
-                    entry = entry,
-                    normalizedName = primaryNorm,
-                    country = country,
-                    numbersKey = ChannelNormalizer.extractNumbersKey(primaryNorm)
-                )
-                for (tok in primaryNorm.split(' ').distinct()) {
-                    if (tok.isNotEmpty()) newToken.getOrPut(tok) { ArrayList() }.add(item)
-                }
-            }
+            if (!part.renameTo(target)) throw IOException("Could not save the guide")
+        } finally {
+            part.delete()
         }
+    }
 
-        byExactId = newExact
-        byNormalized = newNorm
-        byAlias = newAlias
-        byToken = newToken
-        totalIndexedChannels = entries.size
+    private fun deleteOldFiles() {
+        val limit = System.currentTimeMillis() - 7L * 86_400_000L
+        epgCacheDir.listFiles()?.filter { it.lastModified() < limit }?.forEach { it.delete() }
+    }
+
+    @Synchronized
+    private fun rebuildIndex() {
+        index = GuideIndex.build(loadedSources.values.flatMap { it.values })
+        totalIndexedChannels = index.entries.size
+        loadedSourceCount = loadedSources.size
         matchCache.clear()
     }
 
     fun resolve(serverOffsetMinutes: Int, channel: ChannelItem): EpgResolution {
-        matchCache[channel.uniqueKey]?.let { return it }
+        matchCache[channel.uniqueKey]?.let { if (it.serverOffsetMinutes == serverOffsetMinutes) return it.resolution }
         val res = resolveInternal(serverOffsetMinutes, channel)
-        matchCache[channel.uniqueKey] = res
+        matchCache[channel.uniqueKey] = CachedResolution(serverOffsetMinutes, res)
 
         val cc = channel.countryHint.ifBlank { ChannelNormalizer.detectCountry(channel.name, channel.categoryName, channel.tvgId) }
         if (cc.isNotEmpty()) {
-            val checkMs = System.currentTimeMillis() - serverOffsetMinutes * 60_000L
             val needsRegion = res.matchType == "None" ||
-                (res.matchType == "Provider" && ChannelNormalizer.isPlaceholderSchedule(res.programs, checkMs))
+                (res.matchType == "Provider" && ChannelNormalizer.isPlaceholderSchedule(res.programs, System.currentTimeMillis()))
             if (needsRegion) triggerAutoRegionLoad(cc)
         }
         return res
@@ -242,123 +270,75 @@ class EpgEngine(private val storage: AppStorage) {
         bgScope.launch {
             var anyLoaded = false
             for (src in matching) {
-                val data = withTimeoutOrNull(22_000L) {
-                    runCatching { downloadAndParse(src, false) }.getOrNull()
-                }
+                val data = runCatching { downloadAndParse(src, false) }.getOrNull()
                 if (!data.isNullOrEmpty()) {
                     loadedSources[src.Url] = data
                     anyLoaded = true
                 }
             }
             if (anyLoaded) {
-                synchronized(this@EpgEngine) { rebuildIndex() }
-                loadedSourceCount = loadedSources.size
-                onEpgUpdated?.invoke("EPG: $totalIndexedChannels ch ($loadedSourceCount src)")
+                rebuildIndex()
+                onEpgUpdated?.invoke(statusText())
             }
         }
     }
 
     private fun resolveInternal(serverOffsetMinutes: Int, channel: ChannelItem): EpgResolution {
-        val now = System.currentTimeMillis()
+        val override = overrides[channel.uniqueKey]
+        val offsetMs = (serverOffsetMinutes + (override?.offsetMinutes ?: 0)) * 60_000L
+        // The clock of the guide, before the shift the user chose
+        val check = System.currentTimeMillis() - offsetMs
 
-        overrides[channel.uniqueKey]?.let { ov ->
-            if (ov.xmltvChannelId.isNotEmpty()) {
-                val entry = byExactId[ov.xmltvChannelId.lowercase(Locale.ROOT)]
-                if (entry != null && entry.programs.isNotEmpty()) {
-                    return EpgResolution(entry.programs, "Manual · ${entry.sourceName}", "Manual", entry.channelId, entry.displayNames.firstOrNull() ?: entry.channelId, ov.offsetMinutes)
-                }
-            }
+        fun isReal(progs: List<EpgProgram>) = !ChannelNormalizer.isPlaceholderSchedule(progs, check)
+        fun result(progs: List<EpgProgram>, label: String, type: String, entry: XmltvChannelEntry? = null) = EpgResolution(
+            programs = if (offsetMs == 0L) progs else progs.map { it.shifted(offsetMs) },
+            sourceLabel = label,
+            matchType = type,
+            matchedXmltvId = entry?.channelId.orEmpty(),
+            matchedXmltvName = entry?.let { it.displayNames.firstOrNull() ?: it.channelId }.orEmpty()
+        )
+
+        val ownGuide = serverGuides[channel.serverId]
+        if (override != null && override.xmltvChannelId.isNotEmpty()) {
+            val entry = findEntry(override.xmltvChannelId, channel.serverId)
+            if (entry != null) return result(entry.programs, "Manual · ${entry.sourceName}", "Manual", entry)
         }
 
-        val provProgs = providerEpg[channel.serverId]?.get(channel.id)
-        var providerFallback: List<EpgProgram>? = null
-        var placeholderFallback: List<EpgProgram>? = null
-        if (!provProgs.isNullOrEmpty()) {
-            val check = now - serverOffsetMinutes * 60_000L
-            val isDummy = ChannelNormalizer.isPlaceholderSchedule(provProgs, check)
-            if (!isDummy && provProgs.any { it.isLiveAt(check) }) {
-                return EpgResolution(provProgs, "Provider", "Provider")
-            }
-            if (isDummy) placeholderFallback = provProgs else providerFallback = provProgs
+        val own = ownGuide?.find(channel, check)
+        if (own != null && isReal(own.entry.programs) && own.entry.programs.any { it.isLiveAt(check) }) {
+            return result(own.entry.programs, own.entry.sourceName, own.type, own.entry)
         }
 
-        var matched: XmltvChannelEntry? = null
-        var matchType = "None"
+        val provider = providerEpg[channel.serverId]?.get(channel.id).orEmpty()
+        val providerIsReal = provider.isNotEmpty() && isReal(provider)
+        if (providerIsReal && provider.any { it.isLiveAt(check) }) return result(provider, "Provider", "Provider")
 
-        if (channel.tvgId.isNotBlank()) {
-            val low = channel.tvgId.trim().lowercase(Locale.ROOT)
-            matched = byExactId[low] ?: byExactId[low.substringBefore('.')]
-            if (matched != null) matchType = "ExactId"
+        val shared = index.find(channel, check)
+        if (shared != null) return result(shared.entry.programs, shared.entry.sourceName, shared.type, shared.entry)
+
+        return when {
+            providerIsReal -> result(provider, "Provider", "Provider")
+            own != null -> result(own.entry.programs, own.entry.sourceName, own.type, own.entry)
+            provider.isNotEmpty() -> result(provider, "Provider", "Provider")
+            else -> EpgResolution.EMPTY
         }
-
-        val normName = ChannelNormalizer.normalize(channel.name)
-        val country = channel.countryHint
-        val normCandidates = ChannelNormalizer.getNormalizedCandidates(normName, country)
-
-        if (matched == null && normCandidates.isNotEmpty()) {
-            for (cand in normCandidates) {
-                val alias = ChannelNormalizer.getCanonicalAlias(cand, country)
-                if (alias.isNotEmpty()) {
-                    matched = pickBest(byAlias[alias], country)
-                    if (matched != null) { matchType = "Alias"; break }
-                }
-            }
-        }
-
-        if (matched == null && normCandidates.isNotEmpty()) {
-            for (cand in normCandidates) {
-                matched = pickBest(byNormalized[cand], country)
-                if (matched != null) { matchType = "ExactName"; break }
-            }
-        }
-
-        if (matched == null && byToken.isNotEmpty()) {
-            var bestScore = 0.78
-            var best: IndexedEntry? = null
-            for (cand in normCandidates) {
-                if (cand.length < 3 || bestScore >= 0.99) continue
-                val qNums = ChannelNormalizer.extractNumbersKey(cand)
-                val seen = HashSet<IndexedEntry>()
-                for (tok in cand.split(' ')) {
-                    val bucket = byToken[tok] ?: continue
-                    for (item in bucket) {
-                        if (!seen.add(item)) continue
-                        if (item.numbersKey != qNums) continue
-                        val score = ChannelNormalizer.computeSimilarity(cand, item.normalizedName, country, item.country)
-                        if (score > bestScore) {
-                            bestScore = score
-                            best = item
-                            if (score >= 0.99) break
-                        }
-                    }
-                    if (bestScore >= 0.99) break
-                }
-            }
-            if (best != null) {
-                matched = best.entry
-                matchType = "Fuzzy"
-            }
-        }
-
-        if (matched != null && matched.programs.isNotEmpty()) {
-            return EpgResolution(
-                programs = matched.programs,
-                sourceLabel = matched.sourceName,
-                matchType = matchType,
-                matchedXmltvId = matched.channelId,
-                matchedXmltvName = matched.displayNames.firstOrNull() ?: matched.channelId
-            )
-        }
-
-        val fallbackProgs = providerFallback ?: placeholderFallback
-        if (!fallbackProgs.isNullOrEmpty()) {
-            return EpgResolution(fallbackProgs, "Provider", "Provider")
-        }
-        return EpgResolution.EMPTY
     }
+
+    /** The channel the user chose by hand, from the guide of its server or from any other guide in the list. */
+    private fun findEntry(xmltvId: String, serverId: String): XmltvChannelEntry? =
+        serverGuides[serverId]?.byId(xmltvId)
+            ?: index.byId(xmltvId)
+            ?: serverGuides.values.firstNotNullOfOrNull { it.byId(xmltvId) }
 
     // Ultra-fast O(N) EPG schedule search (< 25ms even on 20,000 channels — zero expensive Levenshtein scan!)
     companion object {
+        private const val MAX_AGE_MS = 6L * 3_600_000L
+        private const val RETRY_AFTER_MS = 30L * 60_000L
+        private const val MAX_GUIDE_BYTES = 200L * 1024 * 1024
+
+        // A guide may take minutes to arrive, but must not hold the others forever
+        private val guideClient = SharedHttp.client.newBuilder().callTimeout(5, TimeUnit.MINUTES).build()
+
         fun matchesToken(textLow: String, tokenLow: String): Boolean {
             if (tokenLow.isEmpty() || textLow.isEmpty()) return false
             val isAsciiAlnum = tokenLow.all { (it in 'a'..'z') || (it in '0'..'9') }
@@ -411,7 +391,7 @@ class EpgEngine(private val storage: AppStorage) {
     fun hasRecentPastPrograms(serverOffsetMinutes: Int, channel: ChannelItem): Boolean {
         val res = resolve(serverOffsetMinutes, channel)
         if (res.programs.isEmpty()) return false
-        val checkNow = System.currentTimeMillis() - res.effectiveOffset(serverOffsetMinutes) * 60_000L
+        val checkNow = System.currentTimeMillis()
         val cutoff = checkNow - 72L * 3_600_000L
         var count = 0
         for (p in res.programs) {
@@ -423,6 +403,7 @@ class EpgEngine(private val storage: AppStorage) {
         return false
     }
 
+    /** Programs that match a search. The times are the ones to show, as in [resolve]. */
     fun findMatchingProgramsForChannels(
         serverId: String,
         serverOffsetMinutes: Int,
@@ -472,25 +453,18 @@ class EpgEngine(private val storage: AppStorage) {
         val matchingXmltvById = HashMap<String, EpgProgram>(256)
         val matchingXmltvByNorm = HashMap<String, EpgProgram>(256)
         val matchingXmltvByAlias = HashMap<String, EpgProgram>(64)
-        val matchingXmltvByToken = HashMap<String, MutableList<Pair<IndexedEntry, EpgProgram>>>(256)
+        val matchingXmltvByToken = HashMap<String, MutableList<Pair<GuideIndex.IndexedEntry, EpgProgram>>>(256)
 
-        val sourcesSnapshot = loadedSources.values.toList()
-        for (srcMap in sourcesSnapshot) {
-            for (entry in srcMap.values) {
+        for (guide in listOfNotNull(serverGuides[serverId], index)) {
+            for (entry in guide.entries) {
                 val hit = pickBestMatchingProgram(entry.programs) ?: continue
                 val lowId = entry.channelId.lowercase(Locale.ROOT)
                 matchingXmltvById.putIfAbsent(lowId, hit)
                 val cleanId = lowId.substringBefore('.')
                 if (cleanId.isNotEmpty()) matchingXmltvById.putIfAbsent(cleanId, hit)
 
-                val names = ArrayList<String>(if (entry.displayNames.isNotEmpty()) entry.displayNames else listOf(entry.channelId)).apply {
-                if (cleanId.length >= 2) add(cleanId.replace('_', ' ').replace('-', ' '))
-            }
-                val country = if (entry.countryCode.isNotEmpty() && !entry.countryCode.equals("ALL", ignoreCase = true)) {
-                    entry.countryCode.uppercase(Locale.ROOT)
-                } else {
-                    ChannelNormalizer.detectCountry(names.first(), "", entry.channelId)
-                }
+                val names = GuideIndex.namesOf(entry)
+                val country = GuideIndex.countryOf(entry)
                 var primaryNorm = ""
                 for (dn in names) {
                     val norm = ChannelNormalizer.normalize(dn)
@@ -503,7 +477,7 @@ class EpgEngine(private val storage: AppStorage) {
                     }
                 }
                 if (primaryNorm.length >= 3) {
-                    val idxEntry = IndexedEntry(
+                    val idxEntry = GuideIndex.IndexedEntry(
                         entry = entry,
                         normalizedName = primaryNorm,
                         country = country,
@@ -548,7 +522,7 @@ class EpgEngine(private val storage: AppStorage) {
             if (!hasXmltvMatches) continue
 
             // 2c. Already cached EPG resolution
-            val cached = matchCache[ch.uniqueKey]
+            val cached = matchCache[ch.uniqueKey]?.resolution
             if (cached != null && cached.matchedXmltvId.isNotEmpty()) {
                 val m = matchingXmltvById[cached.matchedXmltvId.lowercase(Locale.ROOT)]
                 if (m != null) {
@@ -610,7 +584,7 @@ class EpgEngine(private val storage: AppStorage) {
                 }
             }
         }
-        return hits
+        return hits.mapValues { (key, prog) -> prog.shifted(shiftMs + (overrides[key]?.offsetMinutes ?: 0) * 60_000L) }
     }
 
 
@@ -618,8 +592,8 @@ class EpgEngine(private val storage: AppStorage) {
         val q = query.trim().lowercase(Locale.ROOT)
         val out = ArrayList<Pair<String, String>>()
         val seen = HashSet<String>()
-        for (srcMap in loadedSources.values) {
-            for (entry in srcMap.values) {
+        for (guide in listOf(index) + serverGuides.values) {
+            for (entry in guide.entries) {
                 val id = entry.channelId
                 val name = entry.displayNames.firstOrNull() ?: id
                 if (q.isEmpty() || name.lowercase(Locale.ROOT).contains(q) || id.lowercase(Locale.ROOT).contains(q)) {
@@ -643,42 +617,26 @@ class EpgEngine(private val storage: AppStorage) {
         matchCache.remove(channelKey)
     }
 
+    fun renameOverrides(newKeys: Map<String, String>) {
+        val moved = overrides.mapKeys { (key, _) -> newKeys[key] ?: key }
+        if (moved.keys == overrides.keys.toSet()) return
+        replaceManualOverrides(moved)
+        storage.saveEpgOverrides(moved)
+    }
+
     fun replaceManualOverrides(all: Map<String, EpgOverride>) {
         overrides.clear()
         overrides.putAll(all)
         matchCache.clear()
     }
 
-    fun addCustomXmltvUrl(url: String) {
-        val clean = url.trim()
-        if (!clean.startsWith("http", ignoreCase = true)) return
-        if (sources.none { it.Url.equals(clean, ignoreCase = true) }) {
-            sources.add(0, EpgSourceConfig(Name = "Custom XMLTV", Url = clean, CountryCode = "ALL", Priority = 1, Enabled = true))
-        }
-    }
-
-    private fun pickBest(list: List<XmltvChannelEntry>?, country: String): XmltvChannelEntry? {
-        if (list.isNullOrEmpty()) return null
-        val now = System.currentTimeMillis()
-        if (country.isNotEmpty()) {
-            list.firstOrNull {
-                it.countryCode.equals(country, ignoreCase = true) &&
-                    !ChannelNormalizer.isPlaceholderSchedule(it.programs, now) &&
-                    it.programs.any { p -> p.isLiveAt(now) }
-            }?.let { return it }
-            list.firstOrNull {
-                it.countryCode.equals(country, ignoreCase = true) &&
-                    !ChannelNormalizer.isPlaceholderSchedule(it.programs, now)
-            }?.let { return it }
-        }
-        list.firstOrNull {
-            !ChannelNormalizer.isPlaceholderSchedule(it.programs, now) &&
-                it.programs.any { p -> p.isLiveAt(now) }
-        }?.let { return it }
-        if (country.isNotEmpty()) {
-            list.firstOrNull { it.countryCode.equals(country, ignoreCase = true) }?.let { return it }
-        }
-        return list.first()
+    fun setCustomXmltvUrls(urls: List<String>) {
+        val next = urls.map { it.trim() }.filter { it.startsWith("http", ignoreCase = true) }.distinct()
+            .map { EpgSourceConfig(Name = "Custom XMLTV", Url = it, CountryCode = "ALL", Priority = 1, Enabled = true) }
+        val removed = customSources.filter { old -> next.none { it.Url == old.Url } }
+        customSources.clear()
+        customSources.addAll(next)
+        if (removed.count { loadedSources.remove(it.Url) != null } > 0) rebuildIndex()
     }
 
     private fun md5(s: String): String {

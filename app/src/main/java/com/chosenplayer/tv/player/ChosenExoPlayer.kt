@@ -24,8 +24,6 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -177,7 +175,6 @@ class ChosenExoPlayer(private val context: Context) {
 
     @Volatile private var useNativeHttp: Boolean = false
     @Volatile private var configuredGlobalUa: String = ""
-    @Volatile private var configuredAudioOffsetMs: Int = 0
     @Volatile var activeLiveChannelKey: String = ""
         private set
     @Volatile private var activeRecordingTap: ExoStreamTap? = null
@@ -295,9 +292,8 @@ class ChosenExoPlayer(private val context: Context) {
                 DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
         )
 
-    private val renderersFactory = DefaultRenderersFactory(context)
-        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-        .setEnableDecoderFallback(true)
+    private val renderersFactory = TunedRenderersFactory(context)
+    private val bufferControl = BufferControl()
 
     private val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
@@ -314,13 +310,7 @@ class ChosenExoPlayer(private val context: Context) {
         .setMediaSourceFactory(mediaSourceFactory)
         .setAudioAttributes(audioAttrs, true)
         .setHandleAudioBecomingNoisy(true)
-        .setLoadControl(
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 50_000, 1_500, 2_500)
-                .setBackBuffer(5_000, false)
-                .setPrioritizeTimeOverSizeThresholds(true)
-                .build()
-        )
+        .setLoadControl(bufferControl)
         .build()
 
     private val _state = MutableStateFlow(PlayerUiState())
@@ -513,7 +503,9 @@ class ChosenExoPlayer(private val context: Context) {
 
     fun applySettings(settings: AppSettings) {
         configuredGlobalUa = settings.globalUserAgent.trim()
-        configuredAudioOffsetMs = settings.audioOffsetMs
+        bufferControl.size = settings.bufferSize
+        renderersFactory.preferSoftwareVideo = settings.decoderMode == "software"
+        renderersFactory.audioDelayMs = settings.audioOffsetMs
 
         // AFR (Auto Frame Rate)
         exoPlayer.videoChangeFrameRateStrategy = if (settings.enableAfr) {
@@ -522,18 +514,8 @@ class ChosenExoPlayer(private val context: Context) {
             C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
         }
 
-        // Tunneling & Audio Passthrough/Offload via DefaultTrackSelector
-        val offloadPrefs = if (settings.enableAudioPassthrough) {
-            androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
-                .setAudioOffloadMode(androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
-                .build()
-        } else {
-            androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.DEFAULT
-        }
-        val builder = trackSelector.buildUponParameters()
-        builder.setTunnelingEnabled(settings.enableTunneling)
-        builder.setAudioOffloadPreferences(offloadPrefs)
-        trackSelector.parameters = builder.build()
+        // Sound that the TV or the amplifier can decode (AC3, DTS) is passed to them as it is, without a setting
+        trackSelector.parameters = trackSelector.buildUponParameters().setTunnelingEnabled(settings.enableTunneling).build()
     }
 
     private fun extractHttpResponseCode(error: PlaybackException): Int? {

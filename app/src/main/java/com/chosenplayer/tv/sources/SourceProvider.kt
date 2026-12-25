@@ -80,6 +80,9 @@ interface SourceProvider {
     val expiryText: String
     val providerEpgUrls: List<String>
 
+    /** Ids that older versions of the app gave to the channels, and the ids they have now. */
+    val renamedChannelIds: Map<String, String> get() = emptyMap()
+
     suspend fun connect(onProgress: (String) -> Unit = {})
     suspend fun getCategories(mediaType: String): List<CategoryInfo>
     suspend fun getLiveChannels(categoryId: String = "*"): List<ChannelItem>
