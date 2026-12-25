@@ -47,7 +47,7 @@ class EpgEngine(
     private val serverGuides = ConcurrentHashMap<String, GuideIndex>()
     private val autoRegionRequested = ConcurrentHashMap<String, Boolean>()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile var onEpgUpdated: ((String) -> Unit)? = null
+    @Volatile var onEpgUpdated: (() -> Unit)? = null
 
     init {
         bgScope.launch { deleteOldFiles() }
@@ -55,8 +55,8 @@ class EpgEngine(
 
     @Volatile private var index: GuideIndex = GuideIndex.EMPTY
     @Volatile private var nextSyncAtMs: Long = 0L
-    @Volatile var totalIndexedChannels: Int = 0
-        private set
+    /** Of the general guides and of the guides of the servers together. */
+    val totalIndexedChannels: Int get() = index.entries.size + serverGuides.values.sumOf { it.entries.size }
     @Volatile var loadedSourceCount: Int = 0
         private set
 
@@ -100,7 +100,7 @@ class EpgEngine(
     /** The guides on the TV are old, or some of them did not arrive last time. */
     fun isSyncDue(): Boolean = System.currentTimeMillis() >= nextSyncAtMs
 
-    suspend fun syncEnabledSources(force: Boolean = false, onStatus: (String) -> Unit = {}) {
+    suspend fun syncEnabledSources(force: Boolean = false, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }) {
         syncMutex.withLock {
             // Prioritize fast gzipped epgshare01 / iptv-epg feeds (Sports, US, UK, IL) BEFORE slower feeds
             val bundled = sources
@@ -124,7 +124,7 @@ class EpgEngine(
                     async(Dispatchers.IO) {
                         gate.withPermit {
                             if (!load(src, force)) failed.incrementAndGet()
-                            onStatus("EPG (${doneCount.incrementAndGet()}/$total): $totalIndexedChannels ch")
+                            onProgress(doneCount.incrementAndGet(), total)
                         }
                     }
                 }.awaitAll()
@@ -134,11 +134,9 @@ class EpgEngine(
             }
 
             nextSyncAtMs = System.currentTimeMillis() + if (failed.get() == 0) MAX_AGE_MS else RETRY_AFTER_MS
-            onStatus(statusText())
+            onEpgUpdated?.invoke()
         }
     }
-
-    private fun statusText() = "EPG: $totalIndexedChannels ch ($loadedSourceCount src)"
 
     /** Returns false when there is nothing to show from this source. */
     private fun load(src: EpgSourceConfig, force: Boolean): Boolean {
@@ -160,12 +158,15 @@ class EpgEngine(
         if (serverGuideUrls.put(serverId, clean) != clean) serverGuides.remove(serverId)
         val ok = withContext(Dispatchers.IO) { loadServerGuide(serverId, force = false) }
         if (!ok) nextSyncAtMs = minOf(nextSyncAtMs, System.currentTimeMillis() + RETRY_AFTER_MS)
-        onEpgUpdated?.invoke(statusText())
+        onEpgUpdated?.invoke()
     }
 
     fun removeServerGuide(serverId: String) {
         serverGuideUrls.remove(serverId)
-        if (serverGuides.remove(serverId) != null) matchCache.clear()
+        if (serverGuides.remove(serverId) != null) {
+            matchCache.clear()
+            onEpgUpdated?.invoke()
+        }
     }
 
     private fun loadServerGuide(serverId: String, force: Boolean): Boolean {
@@ -239,7 +240,6 @@ class EpgEngine(
     @Synchronized
     private fun rebuildIndex() {
         index = GuideIndex.build(loadedSources.values.flatMap { it.values })
-        totalIndexedChannels = index.entries.size
         loadedSourceCount = loadedSources.size
         matchCache.clear()
     }
@@ -278,7 +278,7 @@ class EpgEngine(
             }
             if (anyLoaded) {
                 rebuildIndex()
-                onEpgUpdated?.invoke(statusText())
+                onEpgUpdated?.invoke()
             }
         }
     }

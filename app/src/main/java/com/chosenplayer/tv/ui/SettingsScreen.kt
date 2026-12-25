@@ -46,6 +46,7 @@ internal fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                         icon = Icons.Default.Palette,
                         accentColor = if (isSel) RoyalGold else NavySurface,
                         contentColor = if (isSel) NavyDeep else Color.White,
+                        modifier = Modifier.focusSpot("theme_${preset.id}", start = isSel),
                         onClick = { vm.setTheme(preset.id) }
                     )
                 }
@@ -268,7 +269,7 @@ internal fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                         focusedTextColor = Color.White,
                         unfocusedTextColor = TextPrimary
                     ),
-                    modifier = Modifier.weight(1f).height(50.dp)
+                    modifier = Modifier.weight(1f)
                 )
                 TvActionButton(
                     text = Loc.t("Save", lang),
@@ -307,7 +308,7 @@ internal fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                         focusedTextColor = Color.White,
                         unfocusedTextColor = TextPrimary
                     ),
-                    modifier = Modifier.weight(1f).height(50.dp)
+                    modifier = Modifier.weight(1f)
                 )
                 TvActionButton(
                     text = Loc.t("Add", lang),

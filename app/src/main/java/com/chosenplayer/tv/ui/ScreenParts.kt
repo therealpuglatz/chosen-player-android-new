@@ -29,6 +29,9 @@ internal fun formatCleanRating(raw: String): String {
     return if (s.length <= 4) s else ""
 }
 
+/** Keeps a name in one piece: "HD" at its end would otherwise move to the other side of the hour that follows. */
+internal fun isolated(name: String): String = "\u2068$name\u2069"
+
 @Composable
 internal fun EmptyStatePrompt(message: String, buttonText: String, onClick: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -41,6 +44,7 @@ internal fun EmptyStatePrompt(message: String, buttonText: String, onClick: () -
                 text = buttonText,
                 accentColor = RoyalGold,
                 contentColor = NavyDeep,
+                modifier = Modifier.focusSpot("empty", start = true),
                 onClick = onClick
             )
         }

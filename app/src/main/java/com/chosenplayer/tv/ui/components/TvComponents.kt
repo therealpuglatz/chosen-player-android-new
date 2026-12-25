@@ -261,6 +261,7 @@ fun TvNavRailButton(
     selected: Boolean,
     badge: String? = null,
     collapsed: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(12.dp)
@@ -274,7 +275,7 @@ fun TvNavRailButton(
 
     TvSurface(
         onClick = onClick,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
             .onFocusChanged { isFocused = it.isFocused },

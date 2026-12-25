@@ -108,7 +108,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         epgEngine.onEpgUpdated = {
             viewModelScope.launch {
-                _ui.value = _ui.value.copy(epgStatus = "${tr("Guide")}: ${epgEngine.totalIndexedChannels} ${tr("Channels")}", epgRevision = _ui.value.epgRevision + 1)
+                _ui.value = _ui.value.copy(epgStatus = guideStatus(), epgRevision = _ui.value.epgRevision + 1)
+                retriggerLiveEpgSearchIfActive()
             }
         }
         recorder.onStatusMessage = { text, detail ->
@@ -301,6 +302,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val cur = storage.loadSettings()
         storage.saveSettings(cur.copy(language = norm, languageChosenByUser = true))
         _ui.value = _ui.value.copy(language = norm)
+        _ui.value = _ui.value.copy(epgStatus = guideStatus())
     }
 
     fun setFullscreen(fs: Boolean) {
@@ -320,6 +322,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     internal fun tr(key: String): String = Loc.t(key, _ui.value.language)
+
+    internal fun guideStatus(): String {
+        val channels = epgEngine.totalIndexedChannels
+        return "${tr("Guide")}: ${if (channels > 0) "$channels ${tr("Channels")}" else tr("not loaded yet")}"
+    }
 
     /** The usual network problems in words that say what to check. */
     internal fun describe(e: Throwable): String = when (e) {

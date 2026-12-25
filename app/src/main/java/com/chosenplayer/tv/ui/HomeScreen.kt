@@ -125,6 +125,7 @@ internal fun HomeWorkspace(
                                 icon = Icons.Default.PlayArrow,
                                 accentColor = RoyalGold,
                                 contentColor = NavyDeep,
+                                modifier = Modifier.focusSpot("resume", start = true),
                                 onClick = { vm.resumeLastRecentChannel() }
                             )
                             TvActionButton(
@@ -139,6 +140,7 @@ internal fun HomeWorkspace(
                                 icon = Icons.Default.Link,
                                 accentColor = RoyalGold,
                                 contentColor = NavyDeep,
+                                modifier = Modifier.focusSpot("connect", start = true),
                                 onClick = { vm.connectAllServers() }
                             )
                         }
@@ -146,6 +148,7 @@ internal fun HomeWorkspace(
                             text = Loc.t("Add via Phone QR", lang),
                             icon = Icons.Default.QrCode2,
                             accentColor = NavySurface,
+                            modifier = Modifier.focusSpot("qr", start = state.servers.isEmpty()),
                             onClick = { vm.openQrPairingDialog() }
                         )
                         TvActionButton(
@@ -172,7 +175,7 @@ internal fun HomeWorkspace(
                         itemsIndexed(continueItems, key = { idx, e -> "hcw_${idx}_${e.mediaKey}" }) { _, entry ->
                             TvFocusCard(
                                 onClick = { vm.resumeFromEntry(entry) },
-                                modifier = Modifier.width(228.dp)
+                                modifier = Modifier.width(228.dp).focusSpot("cw_${entry.mediaKey}")
                             ) {
                                 Column(
                                     modifier = Modifier.padding(12.dp),
@@ -230,7 +233,7 @@ internal fun HomeWorkspace(
                                     vm.setSection(MainSection.LIVE_TV)
                                     vm.playChannel(ch, goFullscreen = false)
                                 },
-                                modifier = Modifier.width(235.dp)
+                                modifier = Modifier.width(235.dp).focusSpot("rec_${ch.uniqueKey}")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(10.dp),
@@ -284,7 +287,7 @@ internal fun HomeWorkspace(
                                     vm.setSection(MainSection.LIVE_TV)
                                     vm.playChannel(ch, goFullscreen = false)
                                 },
-                                modifier = Modifier.width(235.dp)
+                                modifier = Modifier.width(235.dp).focusSpot("fav_${ch.uniqueKey}")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(10.dp),
@@ -333,7 +336,7 @@ internal fun HomeWorkspace(
                                     if (wl.mediaType == "series") vm.openWatchlistSeries(wl)
                                     else vm.openWatchlistVod(wl)
                                 },
-                                modifier = Modifier.width(210.dp)
+                                modifier = Modifier.width(210.dp).focusSpot("wl_${wl.mediaKey}")
                             ) {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(

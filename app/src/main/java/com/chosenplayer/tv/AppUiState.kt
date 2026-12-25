@@ -76,7 +76,7 @@ data class AppUiState(
     val section: MainSection = MainSection.HOME,
     val language: String = "en",
     val statusBanner: String = "",
-    val epgStatus: String = "EPG: ...",
+    val epgStatus: String = "",
     val epgRevision: Int = 0,
     // Changes once a minute, so "now playing" and the progress bars move on also when nothing is pressed
     val clockMinute: Long = 0L,

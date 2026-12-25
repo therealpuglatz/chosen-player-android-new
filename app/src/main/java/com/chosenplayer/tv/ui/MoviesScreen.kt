@@ -75,7 +75,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f).height(46.dp)
+                modifier = Modifier.weight(1f)
             )
             if (state.vodSearchQuery.isNotEmpty()) {
                 TvActionButton(
@@ -90,6 +90,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                 text = if (vodWlCount > 0) "★ ${Loc.t("Watchlist", lang)} ($vodWlCount)" else "★ ${Loc.t("Watchlist", lang)}",
                 accentColor = if (state.vodWatchlistOnly) RoyalGold else NavySurface,
                 contentColor = if (state.vodWatchlistOnly) NavyDeep else Color.White,
+                modifier = Modifier.focusSpot("watchlist", fallback = activeServer.vodCategories.isEmpty()),
                 onClick = { vm.toggleVodWatchlistMode() }
             )
             TvActionButton(
@@ -169,6 +170,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                     TvActionButton(
                         text = Loc.t("All Categories", lang),
                         accentColor = if (state.vodCategoryId == "*") TurqAccent else NavySurface,
+                        modifier = Modifier.focusSpot("all", fallback = true),
                         onClick = { vm.loadVod("*", "") }
                     )
                 }
@@ -200,6 +202,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                         TvActionButton(
                             text = Loc.t("Back to Catalog", lang),
                             accentColor = TurqAccent,
+                            modifier = Modifier.focusSpot("empty", start = true),
                             onClick = { vm.toggleVodWatchlistMode() }
                         )
                     }
@@ -229,7 +232,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                             contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) {
-                            itemsIndexed(vodWatchlist, key = { idx, wl -> "vwlg_${idx}_${wl.mediaKey}" }) { _, wl ->
+                            itemsIndexed(vodWatchlist, key = { idx, wl -> "vwlg_${idx}_${wl.mediaKey}" }) { idx, wl ->
                                 val prog = state.watchProgress[wl.mediaKey]
                                 val hasResume = prog != null && prog.positionMs > 10_000L
                                 val cleanYear = formatCleanYear(wl.year)
@@ -237,7 +240,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                 TvFocusCard(
                                     onClick = { vm.openWatchlistVod(wl, forceDetails = false) },
                                     onLongClick = { vm.openWatchlistVod(wl, forceDetails = true) },
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().focusSpot("w_${wl.mediaKey}", start = idx == 0)
                                 ) {
                                     Column {
                                         Box(
@@ -338,7 +341,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                 Text(Loc.t("No movies available on this server", lang), color = TextMuted, modifier = Modifier.align(Alignment.Center))
             } else {
                 val vodGridState = rememberLazyGridState()
-                LaunchedEffect(state.vodCategoryId, state.activeServerId) {
+                OnRealChange("${state.vodCategoryId}|${state.activeServerId}") {
                     vodGridState.scrollToItem(0)
                 }
                 val nearBottom by remember(state.vodItems.size) {
@@ -366,7 +369,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                 itemsIndexed(continueVod, key = { idx, e -> "cw_${idx}_${e.mediaKey}" }) { _, entry ->
                                     TvFocusCard(
                                         onClick = { vm.resumeFromEntry(entry) },
-                                        modifier = Modifier.width(205.dp)
+                                        modifier = Modifier.width(205.dp).focusSpot("cw_${entry.mediaKey}")
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text("▶ ${Loc.t("Continue Watching", lang)}", color = RoyalGoldLight, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
@@ -385,7 +388,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                                     TvFocusCard(
                                         onClick = { vm.openWatchlistVod(wl, forceDetails = false) },
                                         onLongClick = { vm.openWatchlistVod(wl, forceDetails = true) },
-                                        modifier = Modifier.width(195.dp)
+                                        modifier = Modifier.width(195.dp).focusSpot("sh_${wl.mediaKey}")
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             val tagTxt = if (wlProg != null && wlProg.positionMs > 10_000L) {
@@ -408,7 +411,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                             }
                         }
                     }
-                    itemsIndexed(state.vodItems, key = { idx, m -> "${idx}_${m.uniqueKey}" }) { _, movie ->
+                    itemsIndexed(state.vodItems, key = { idx, m -> "${idx}_${m.uniqueKey}" }) { idx, movie ->
                         val selected = state.selectedVod?.uniqueKey == movie.uniqueKey
                         val cleanYear = formatCleanYear(movie.year)
                         val cleanRating = formatCleanRating(movie.rating)
@@ -419,7 +422,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                             onLongClick = { vm.toggleWatchlistVod(movie) },
                             onFocused = { vm.selectVod(movie) },
                             selected = selected,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().focusSpot("i_${movie.uniqueKey}", start = idx == 0)
                         ) {
                             Column {
                                 Box(

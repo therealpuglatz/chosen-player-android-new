@@ -42,7 +42,7 @@ internal fun FavoritesWorkspace(vm: AppViewModel, state: AppUiState) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        itemsIndexed(favChannels, key = { idx, ch -> "${idx}_${ch.uniqueKey}" }) { _, ch ->
+        itemsIndexed(favChannels, key = { idx, ch -> "${idx}_${ch.uniqueKey}" }) { idx, ch ->
             TvFocusCardStateful(
                 onClick = {
                     if (ch.isRadio) {
@@ -53,7 +53,7 @@ internal fun FavoritesWorkspace(vm: AppViewModel, state: AppUiState) {
                     }
                 },
                 onLongClick = { if (!ch.isRadio) vm.openChannelContextMenu(ch) },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().focusSpot("ch_${ch.uniqueKey}", start = idx == 0)
             ) { focused ->
                 Row(
                     modifier = Modifier.padding(12.dp),
@@ -119,11 +119,11 @@ internal fun HistoryWorkspace(vm: AppViewModel, state: AppUiState) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f)
         ) {
-            itemsIndexed(recentChannels, key = { idx, ch -> "hist_${idx}_${ch.uniqueKey}" }) { _, ch ->
+            itemsIndexed(recentChannels, key = { idx, ch -> "hist_${idx}_${ch.uniqueKey}" }) { idx, ch ->
                 TvFocusCardStateful(
                     onClick = { vm.playChannel(ch, goFullscreen = true) },
                     onLongClick = { vm.openChannelContextMenu(ch) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().focusSpot("ch_${ch.uniqueKey}", start = idx == 0)
                 ) { focused ->
                     Row(
                         modifier = Modifier.padding(12.dp),

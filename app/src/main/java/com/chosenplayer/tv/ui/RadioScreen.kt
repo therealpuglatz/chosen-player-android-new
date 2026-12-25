@@ -71,7 +71,7 @@ internal fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f).height(52.dp)
+                modifier = Modifier.weight(1f)
             )
             if (state.radioSearchQuery.isNotEmpty()) {
                 TvActionButton(
@@ -145,13 +145,13 @@ internal fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                     modifier = Modifier.padding(horizontal = 6.dp)
                 )
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    itemsIndexed(stations, key = { idx, st -> "${idx}_${st.uniqueKey}" }) { _, station ->
+                    itemsIndexed(stations, key = { idx, st -> "${idx}_${st.uniqueKey}" }) { idx, station ->
                         val isPlaying = state.playingRadioStation?.uniqueKey == station.uniqueKey
                         val isFav = station.uniqueKey in state.favorites
                         TvFocusCardStateful(
                             onClick = { vm.playRadioStation(station) },
                             selected = isPlaying,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().focusSpot("st_${station.uniqueKey}", start = idx == 0)
                         ) { focused ->
                             Row(
                                 modifier = Modifier

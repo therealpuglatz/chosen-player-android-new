@@ -99,7 +99,7 @@ internal fun SearchWorkspace(
                     unfocusedTextColor = TextPrimary,
                     cursorColor = RoyalGold
                 ),
-                modifier = Modifier.weight(1f).height(54.dp)
+                modifier = Modifier.weight(1f).focusSpot("field", start = true)
             )
 
             if (state.liveSearchQuery.isNotEmpty()) {
@@ -171,7 +171,7 @@ internal fun SearchWorkspace(
                     TvFocusCardStateful(
                         onClick = { vm.playChannel(ch, goFullscreen = true) },
                         onLongClick = { vm.openChannelContextMenu(ch) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().focusSpot("r_${ch.uniqueKey}")
                     ) { focused ->
                         Row(
                             modifier = Modifier
@@ -226,7 +226,7 @@ internal fun SearchWorkspace(
                                     val isHitLive = epgHit.isLiveAt(nowCheck)
                                     val isHitFuture = epgHit.startUtcMs > nowCheck
                                     val badge = when {
-                                        isHitLive -> "● LIVE ${timeFmt.format(Date(epgHit.startUtcMs))}–${timeFmt.format(Date(epgHit.endUtcMs))}"
+                                        isHitLive -> "● ${Loc.t("LIVE", lang)} ${timeFmt.format(Date(epgHit.startUtcMs))}–${timeFmt.format(Date(epgHit.endUtcMs))}"
                                         isHitFuture -> "🕒 ${dateTimeFmt.format(Date(epgHit.startUtcMs))}"
                                         else -> "↺ ${Loc.t("Aired", lang)} ${dateTimeFmt.format(Date(epgHit.startUtcMs))}"
                                     }

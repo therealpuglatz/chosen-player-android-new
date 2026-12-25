@@ -1,16 +1,21 @@
 package com.chosenplayer.tv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -22,6 +27,7 @@ import com.chosenplayer.tv.*
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.ui.theme.*
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChosenPlayerAppRoot(
@@ -39,10 +45,26 @@ fun ChosenPlayerAppRoot(
     val liveChannelListState = rememberLazyListState()
     var previewBounds by remember { mutableStateOf<Rect?>(null) }
     var sidebarHasFocus by remember { mutableStateOf(false) }
+    // Both outlive the full screen picture, so every screen comes back as it was left
+    val screens = rememberSaveableStateHolder()
+    val screenFocus = remember { ScreenFocus() }
+    var somethingMarked by remember { mutableStateOf(false) }
+    val screenVisible = !state.isFullscreen && !state.showSplash
+
+    LaunchedEffect(state.section, screenVisible, screenFocus.requests) {
+        if (screenVisible) screenFocus.place()
+    }
+    // The marked item was deleted
+    LaunchedEffect(somethingMarked, screenVisible) {
+        if (screenVisible && !somethingMarked) {
+            delay(350)
+            screenFocus.again()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(if (state.isFullscreen) Color.Black else NavyMain)) {
         // Layer 1: Main TV Workspace (only mounted when NOT fullscreen and splash finished)
-        if (!state.isFullscreen && !state.showSplash) {
+        if (screenVisible) {
             val screenWidthDp = LocalConfiguration.current.screenWidthDp
             val isCompactPhone = screenWidthDp < 720
 
@@ -50,6 +72,11 @@ fun ChosenPlayerAppRoot(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(NavyMain)
+                    .onFocusChanged { somethingMarked = it.hasFocus }
+                    .onPreviewKeyEvent {
+                        if (it.type == KeyEventType.KeyDown) screenFocus.keyPressed = true
+                        false
+                    }
             ) {
                 val sidebarExpanded = state.sidebarPinned ||
                     sidebarHasFocus ||
@@ -83,7 +110,16 @@ fun ChosenPlayerAppRoot(
                         }
                     )
 
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .enterFromSideAt { screenFocus.find()?.requester }
+                            .focusGroup()
+                    ) {
+                        screenFocus.section = state.section
+                        screens.SaveableStateProvider(state.section.name) {
+                        CompositionLocalProvider(LocalScreenFocus provides screenFocus) {
                         when (state.section) {
                             MainSection.HOME -> HomeWorkspace(vm = vm, state = state)
                             MainSection.SEARCH -> SearchWorkspace(vm = vm, state = state, recState = recState)
@@ -107,6 +143,8 @@ fun ChosenPlayerAppRoot(
                             MainSection.RECORDINGS -> RecordingsWorkspace(vm = vm, recState = recState, files = recFiles, lang = lang)
                             MainSection.SERVERS -> ServersWorkspace(vm = vm, state = state)
                             MainSection.SETTINGS -> SettingsWorkspace(vm = vm, state = state)
+                        }
+                        }
                         }
                     }
                 }

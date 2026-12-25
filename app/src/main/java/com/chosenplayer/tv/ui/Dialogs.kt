@@ -1247,7 +1247,7 @@ fun CatchupArchiveDialog(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = TextPrimary
                     ),
-                    modifier = Modifier.weight(1f).height(46.dp)
+                    modifier = Modifier.weight(1f)
                 )
                 if (filterQuery.isNotEmpty()) {
                     TvActionButton(
@@ -1589,7 +1589,7 @@ fun ManageGroupsDialog(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = TextPrimary
                     ),
-                    modifier = Modifier.weight(1f).height(50.dp)
+                    modifier = Modifier.weight(1f)
                 )
                 TvActionButton(
                     text = Loc.t("Create", lang),
@@ -1808,7 +1808,7 @@ fun AssignEpgDialog(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = TextPrimary
                     ),
-                    modifier = Modifier.weight(1f).height(50.dp)
+                    modifier = Modifier.weight(1f)
                 )
                 TvActionButton(text = "-30m", accentColor = NavySurface, onClick = { offsetMin = (offsetMin - 30).coerceAtLeast(-720) })
                 Text("${offsetMin}m", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -1863,7 +1863,7 @@ fun EpgProgramActionDialog(
         ) {
             Text(program.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
             Text(
-                text = "${channel.name}  ·  ${fmt.format(Date(program.startUtcMs))} – ${fmt.format(Date(program.endUtcMs))}",
+                text = "${isolated(channel.name)}  ·  ${fmt.format(Date(program.startUtcMs))} – ${fmt.format(Date(program.endUtcMs))}",
                 color = TurqBright,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold

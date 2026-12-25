@@ -53,7 +53,7 @@ internal fun RecordingsWorkspace(
             ) {
                 Column {
                     Text("● ${Loc.t("Recording...", lang)}", color = Color(0xFFFECACA), fontWeight = FontWeight.Black, fontSize = 14.sp)
-                    Text("${recState.channelName}  ·  $mb", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("${isolated(recState.channelName)}  ·  $mb", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
                 TvActionButton(
                     text = Loc.t("Stop Recording", lang),
@@ -109,7 +109,7 @@ internal fun RecordingsWorkspace(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                itemsIndexed(files, key = { idx, item -> "${idx}_${item.filePath}" }) { _, item ->
+                itemsIndexed(files, key = { idx, item -> "${idx}_${item.filePath}" }) { idx, item ->
                     val mb = String.format(Locale.US, "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
                     Row(
                         modifier = Modifier
@@ -130,6 +130,7 @@ internal fun RecordingsWorkspace(
                             icon = Icons.Default.PlayArrow,
                             accentColor = RoyalGold,
                             contentColor = NavyDeep,
+                            modifier = Modifier.focusSpot("f_${item.filePath}", start = idx == 0),
                             onClick = { vm.playRecording(item) }
                         )
                         TvActionButton(

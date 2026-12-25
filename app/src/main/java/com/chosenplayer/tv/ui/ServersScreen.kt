@@ -36,6 +36,7 @@ internal fun ServersWorkspace(vm: AppViewModel, state: AppUiState) {
                 icon = Icons.Default.Add,
                 accentColor = RoyalGold,
                 contentColor = NavyDeep,
+                modifier = Modifier.focusSpot("add", start = true),
                 onClick = { vm.openAddServer() }
             )
             TvActionButton(

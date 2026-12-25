@@ -17,8 +17,8 @@ import kotlinx.coroutines.launch
 
 fun AppViewModel.syncEpg(force: Boolean) {
     viewModelScope.launch {
-        epgEngine.syncEnabledSources(force) { status ->
-            _ui.value = _ui.value.copy(epgStatus = status, epgRevision = _ui.value.epgRevision + 1)
+        epgEngine.syncEnabledSources(force) { done, total ->
+            _ui.value = _ui.value.copy(epgStatus = "${guideStatus()} · ${tr("Updating")} $done/$total", epgRevision = _ui.value.epgRevision + 1)
             retriggerLiveEpgSearchIfActive()
         }
     }

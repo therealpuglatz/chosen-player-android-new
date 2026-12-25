@@ -84,7 +84,7 @@ internal fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            itemsIndexed(channels, key = { idx, ch -> "grid_${idx}_${ch.uniqueKey}" }) { _, ch ->
+            itemsIndexed(channels, key = { idx, ch -> "grid_${idx}_${ch.uniqueKey}" }) { idx, ch ->
                 val epg = remember(ch.uniqueKey, state.epgRevision) {
                     vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
                 }
@@ -108,7 +108,7 @@ internal fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                     TvFocusCard(
                         onClick = { vm.playChannel(ch, goFullscreen = true) },
                         onLongClick = { vm.openChannelContextMenu(ch) },
-                        modifier = Modifier.width(175.dp)
+                        modifier = Modifier.width(175.dp).focusSpot("ch_${ch.uniqueKey}", start = idx == 0)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                             Text(ch.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -143,7 +143,7 @@ internal fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                                         }
                                     },
                                     selected = isLive,
-                                    modifier = Modifier.width(210.dp)
+                                    modifier = Modifier.width(210.dp).focusSpot("p_${ch.uniqueKey}_${prog.startUtcMs}")
                                 ) {
                                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         val tag = when {
@@ -213,12 +213,13 @@ internal fun LiveSportsWorkspace(vm: AppViewModel, state: AppUiState) {
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f).height(52.dp)
+                modifier = Modifier.weight(1f)
             )
             TvActionButton(
                 text = if (state.sportsOnlyWithEpg) Loc.t("Only with active EPG", lang) else Loc.t("All Sports", lang),
                 accentColor = if (state.sportsOnlyWithEpg) SportsOrange else NavySurface,
                 contentColor = if (state.sportsOnlyWithEpg) NavyDeep else Color.White,
+                modifier = Modifier.focusSpot("filter", fallback = true),
                 onClick = { vm.setSportsOnlyWithEpg(!state.sportsOnlyWithEpg) }
             )
             TvActionButton(
@@ -242,11 +243,11 @@ internal fun LiveSportsWorkspace(vm: AppViewModel, state: AppUiState) {
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(filtered, key = { idx, r -> "${idx}_${r.channel.uniqueKey}" }) { _, row ->
+                itemsIndexed(filtered, key = { idx, r -> "${idx}_${r.channel.uniqueKey}" }) { idx, row ->
                     TvFocusCardStateful(
                         onClick = { vm.playChannel(row.channel, goFullscreen = true) },
                         onLongClick = { vm.openChannelContextMenu(row.channel) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().focusSpot("s_${row.channel.uniqueKey}", start = idx == 0)
                     ) { focused ->
                         Row(
                             modifier = Modifier

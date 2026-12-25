@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,8 +15,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,10 +34,10 @@ import com.chosenplayer.tv.player.ActiveRecordingState
 import com.chosenplayer.tv.ui.components.TvActionButton
 import com.chosenplayer.tv.ui.components.TvNavRailButton
 import com.chosenplayer.tv.ui.theme.*
-import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun NavigationSidebar(
@@ -62,6 +66,7 @@ internal fun NavigationSidebar(
         }
     }
 
+    val selectedItem = remember { FocusRequester() }
     val isCollapsed = !expanded
     val targetWidth = when {
         isCollapsed -> 64.dp
@@ -77,6 +82,8 @@ internal fun NavigationSidebar(
             .background(NavyDeep)
             .border(1.dp, NavyBorder.copy(alpha = 0.75f))
             .onFocusChanged { onFocusStateChanged(it.hasFocus) }
+            .enterFromSideAt { selectedItem }
+            .focusGroup()
             .padding(horizontal = if (isCollapsed) 6.dp else 10.dp, vertical = 10.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -143,104 +150,34 @@ internal fun NavigationSidebar(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        TvNavRailButton(
-            label = Loc.t("Home", lang),
-            icon = Icons.Default.Home,
-            selected = state.section == MainSection.HOME,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.HOME) }
-        )
-        TvNavRailButton(
-            label = Loc.t("Search", lang),
-            icon = Icons.Default.Search,
-            selected = state.section == MainSection.SEARCH,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.SEARCH) }
-        )
-        TvNavRailButton(
-            label = Loc.t("Live TV", lang),
-            icon = Icons.Default.LiveTv,
-            selected = state.section == MainSection.LIVE_TV,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.LIVE_TV) }
-        )
-        TvNavRailButton(
-            label = Loc.t("EPG Guide", lang),
-            icon = Icons.Default.CalendarMonth,
-            selected = state.section == MainSection.EPG_GRID,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.EPG_GRID) }
-        )
-        TvNavRailButton(
-            label = Loc.t("Live Sports", lang),
-            icon = Icons.Default.SportsSoccer,
-            selected = state.section == MainSection.LIVE_SPORTS,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.LIVE_SPORTS) }
-        )
         val archiveCount = activeSrv?.liveChannels?.count { it.hasArchive && it.uniqueKey !in state.hiddenChannels } ?: 0
-        TvNavRailButton(
-            label = Loc.t("Archive", lang),
-            icon = Icons.Default.Replay,
-            selected = state.section == MainSection.ARCHIVE,
-            badge = if (archiveCount > 0) archiveCount.toString() else null,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.ARCHIVE) }
-        )
-        TvNavRailButton(
-            label = Loc.t("VOD", lang),
-            icon = Icons.Default.Movie,
-            selected = state.section == MainSection.VOD,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.VOD) }
-        )
-        TvNavRailButton(
-            label = Loc.t("Series", lang),
-            icon = Icons.Default.Tv,
-            selected = state.section == MainSection.SERIES,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.SERIES) }
-        )
-        TvNavRailButton(
-            label = Loc.t("Radio", lang),
-            icon = Icons.Default.Radio,
-            selected = state.section == MainSection.RADIO,
-            badge = radioCount.takeIf { it > 0 }?.toString(),
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.RADIO) }
-        )
-        TvNavRailButton(
-            label = Loc.t("Favorites", lang),
-            icon = Icons.Default.Star,
-            selected = state.section == MainSection.FAVORITES,
-            badge = state.favorites.size.takeIf { it > 0 }?.toString(),
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.FAVORITES) }
-        )
-        TvNavRailButton(
-            label = Loc.t("History", lang),
-            icon = Icons.Default.History,
-            selected = state.section == MainSection.HISTORY,
-            badge = state.recentChannelKeys.size.takeIf { it > 0 }?.toString(),
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.HISTORY) }
-        )
-        TvNavRailButton(
-            label = Loc.t("Recordings", lang),
-            icon = Icons.Default.FiberManualRecord,
-            selected = state.section == MainSection.RECORDINGS,
-            badge = if (isRecording) "REC" else recordingsCount.takeIf { it > 0 }?.toString(),
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.RECORDINGS) }
-        )
-        TvNavRailButton(
-            label = Loc.t("Servers", lang),
-            icon = Icons.Default.Dns,
-            selected = state.section == MainSection.SERVERS,
-            badge = "$onlineCount/${state.servers.size}",
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.SERVERS) }
-        )
+        val item: @Composable (MainSection, String, ImageVector, String?) -> Unit = { section, label, icon, badge ->
+            val selected = state.section == section
+            TvNavRailButton(
+                label = Loc.t(label, lang),
+                icon = icon,
+                selected = selected,
+                badge = badge,
+                collapsed = isCollapsed,
+                modifier = if (selected) Modifier.focusRequester(selectedItem) else Modifier,
+                onClick = { onSelectSection(section) }
+            )
+        }
+        fun count(n: Int) = n.takeIf { it > 0 }?.toString()
+
+        item(MainSection.HOME, "Home", Icons.Default.Home, null)
+        item(MainSection.SEARCH, "Search", Icons.Default.Search, null)
+        item(MainSection.LIVE_TV, "Live TV", Icons.Default.LiveTv, null)
+        item(MainSection.EPG_GRID, "EPG Guide", Icons.Default.CalendarMonth, null)
+        item(MainSection.LIVE_SPORTS, "Live Sports", Icons.Default.SportsSoccer, null)
+        item(MainSection.ARCHIVE, "Archive", Icons.Default.Replay, count(archiveCount))
+        item(MainSection.VOD, "VOD", Icons.Default.Movie, null)
+        item(MainSection.SERIES, "Series", Icons.Default.Tv, null)
+        item(MainSection.RADIO, "Radio", Icons.Default.Radio, count(radioCount))
+        item(MainSection.FAVORITES, "Favorites", Icons.Default.Star, count(state.favorites.size))
+        item(MainSection.HISTORY, "History", Icons.Default.History, count(state.recentChannelKeys.size))
+        item(MainSection.RECORDINGS, "Recordings", Icons.Default.FiberManualRecord, if (isRecording) "REC" else count(recordingsCount))
+        item(MainSection.SERVERS, "Servers", Icons.Default.Dns, "$onlineCount/${state.servers.size}")
 
         Spacer(modifier = Modifier.height(6.dp))
         HorizontalDivider(color = NavyBorder.copy(alpha = 0.7f))
@@ -253,14 +190,7 @@ internal fun NavigationSidebar(
             collapsed = isCollapsed,
             onClick = onTogglePin
         )
-        TvNavRailButton(
-            label = Loc.t("Settings", lang),
-            icon = Icons.Default.Settings,
-            selected = state.section == MainSection.SETTINGS,
-            badge = updateBadge,
-            collapsed = isCollapsed,
-            onClick = { onSelectSection(MainSection.SETTINGS) }
-        )
+        item(MainSection.SETTINGS, "Settings", Icons.Default.Settings, updateBadge)
     }
 }
 

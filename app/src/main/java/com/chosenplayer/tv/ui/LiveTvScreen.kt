@@ -125,24 +125,18 @@ internal fun LiveTvWorkspace(
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val dateTimeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
-    val selectedChannelFocus = remember { FocusRequester() }
+    val screenFocus = LocalScreenFocus.current
 
+    // Coming in, and coming back from the full screen: at the channel that is chosen
     LaunchedEffect(state.fullscreenExitNonce) {
-        if (state.fullscreenExitNonce > 0 && channels.isNotEmpty()) {
-            val targetIdx = state.selectedChannel?.let { sel ->
-                channels.indexOfFirst { it.uniqueKey == sel.uniqueKey }
-            }?.takeIf { it >= 0 } ?: 0
-            channelListState.scrollToItem(targetIdx)
-            delay(80)
-            runCatching { selectedChannelFocus.requestFocus() }
+        val chosen = channels.firstOrNull { it.uniqueKey == state.selectedChannel?.uniqueKey } ?: channels.firstOrNull()
+        if (chosen != null) {
+            channelListState.scrollToItem(channels.indexOf(chosen))
+            screenFocus?.jumpTo("ch_${chosen.uniqueKey}")
         }
     }
 
-    LaunchedEffect(state.categorySwitchNonce) {
-        if (state.categorySwitchNonce > 0) {
-            channelListState.scrollToItem(0)
-        }
-    }
+    OnRealChange("${state.categorySwitchNonce}") { channelListState.scrollToItem(0) }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -200,7 +194,6 @@ internal fun LiveTvWorkspace(
                 recState = recState,
                 catListState = catListState,
                 channelListState = channelListState,
-                selectedChannelFocus = selectedChannelFocus,
                 onPreviewBoundsChanged = onPreviewBoundsChanged
             )
             return@Column
@@ -411,9 +404,7 @@ internal fun LiveTvWorkspace(
                             val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
 
                             var cardModifier: Modifier = Modifier.fillMaxWidth()
-                            if (ch.uniqueKey == targetFocusKey) {
-                                cardModifier = cardModifier.focusRequester(selectedChannelFocus)
-                            }
+                                .focusSpot("ch_${ch.uniqueKey}", start = ch.uniqueKey == targetFocusKey)
                             if (idx == 0) {
                                 cardModifier = cardModifier
                                     .focusRequester(firstChFocus)
@@ -764,7 +755,6 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
     recState: ActiveRecordingState,
     catListState: LazyListState,
     channelListState: LazyListState,
-    selectedChannelFocus: FocusRequester,
     onPreviewBoundsChanged: (Rect?) -> Unit
 ) {
     val lang = state.language
@@ -832,7 +822,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                 ) {
                     Text(
                         text = if (curProg != null) {
-                            "${sel.name}  ·  ${timeFmt.format(Date(curProg.startUtcMs))}–${timeFmt.format(Date(curProg.endUtcMs))}"
+                            "${isolated(sel.name)}  ·  ${timeFmt.format(Date(curProg.startUtcMs))}–${timeFmt.format(Date(curProg.endUtcMs))}"
                         } else {
                             sel.name
                         },
@@ -1128,9 +1118,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                         }
 
                         var cardMod: Modifier = Modifier.fillMaxWidth()
-                        if (ch.uniqueKey == targetFocusKey) {
-                            cardMod = cardMod.focusRequester(selectedChannelFocus)
-                        }
+                            .focusSpot("ch_${ch.uniqueKey}", start = ch.uniqueKey == targetFocusKey)
                         if (idx == 0) {
                             cardMod = cardMod
                                 .focusRequester(firstWChFocus)

@@ -75,7 +75,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f).height(46.dp)
+                modifier = Modifier.weight(1f)
             )
             if (state.seriesSearchQuery.isNotEmpty()) {
                 TvActionButton(
@@ -90,6 +90,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                 text = if (serWlCount > 0) "★ ${Loc.t("Watchlist", lang)} ($serWlCount)" else "★ ${Loc.t("Watchlist", lang)}",
                 accentColor = if (state.seriesWatchlistOnly) RoyalGold else NavySurface,
                 contentColor = if (state.seriesWatchlistOnly) NavyDeep else Color.White,
+                modifier = Modifier.focusSpot("watchlist", fallback = activeServer.seriesCategories.isEmpty()),
                 onClick = { vm.toggleSeriesWatchlistMode() }
             )
             TvActionButton(
@@ -169,6 +170,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                     TvActionButton(
                         text = Loc.t("All Categories", lang),
                         accentColor = if (state.seriesCategoryId == "*") TurqAccent else NavySurface,
+                        modifier = Modifier.focusSpot("all", fallback = true),
                         onClick = { vm.loadSeries("*", "") }
                     )
                 }
@@ -199,6 +201,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                         TvActionButton(
                             text = Loc.t("Back to Catalog", lang),
                             accentColor = TurqAccent,
+                            modifier = Modifier.focusSpot("empty", start = true),
                             onClick = { vm.toggleSeriesWatchlistMode() }
                         )
                     }
@@ -228,7 +231,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                             contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         ) {
-                            itemsIndexed(seriesWatchlist, key = { idx, wl -> "swlg_${idx}_${wl.mediaKey}" }) { _, wl ->
+                            itemsIndexed(seriesWatchlist, key = { idx, wl -> "swlg_${idx}_${wl.mediaKey}" }) { idx, wl ->
                                 val latest = remember(state.watchProgress, wl.mediaKey) {
                                     vm.getSeriesLatestProgress(wl.serverId, wl.itemId)
                                 }
@@ -237,7 +240,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                 TvFocusCard(
                                     onClick = { vm.openWatchlistSeries(wl, forceDetails = false) },
                                     onLongClick = { vm.openWatchlistSeries(wl, forceDetails = true) },
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().focusSpot("w_${wl.mediaKey}", start = idx == 0)
                                 ) {
                                     Column {
                                         Box(
@@ -336,7 +339,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                 Text(Loc.t("No series available on this server", lang), color = TextMuted, modifier = Modifier.align(Alignment.Center))
             } else {
                 val seriesGridState = rememberLazyGridState()
-                LaunchedEffect(state.seriesCategoryId, state.activeServerId) {
+                OnRealChange("${state.seriesCategoryId}|${state.activeServerId}") {
                     seriesGridState.scrollToItem(0)
                 }
                 val nearBottom by remember(state.seriesItems.size) {
@@ -366,7 +369,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                                     TvFocusCard(
                                         onClick = { vm.openWatchlistSeries(wl, forceDetails = false) },
                                         onLongClick = { vm.openWatchlistSeries(wl, forceDetails = true) },
-                                        modifier = Modifier.width(205.dp)
+                                        modifier = Modifier.width(205.dp).focusSpot("sh_${wl.mediaKey}")
                                     ) {
                                         Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             val tagTxt = if (latest != null && latest.positionMs > 10_000L) {
@@ -388,7 +391,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                             }
                         }
                     }
-                    itemsIndexed(state.seriesItems, key = { idx, s -> "${idx}_${s.uniqueKey}" }) { _, series ->
+                    itemsIndexed(state.seriesItems, key = { idx, s -> "${idx}_${s.uniqueKey}" }) { idx, series ->
                         val selected = state.selectedSeries?.uniqueKey == series.uniqueKey
                         val cleanYear = formatCleanYear(series.year)
                         val cleanRating = formatCleanRating(series.rating)
@@ -400,7 +403,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                             onClick = { vm.openSeriesDetails(series) },
                             onLongClick = { vm.toggleWatchlistSeries(series) },
                             selected = selected,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().focusSpot("i_${series.uniqueKey}", start = idx == 0)
                         ) {
                             Column {
                                 Box(

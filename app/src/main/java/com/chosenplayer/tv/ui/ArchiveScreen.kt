@@ -57,6 +57,10 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
     val allArchiveForServer = remember(activeServer.profile.id, activeServer.liveChannels, state.hiddenChannels) {
         activeServer.liveChannels.filter { it.hasArchive && it.uniqueKey !in state.hiddenChannels }
     }
+    if (allArchiveForServer.isEmpty() && connectedServers.size == 1) {
+        EmptyStatePrompt(Loc.t("No archive channels on this server", lang), Loc.t("Live TV", lang)) { vm.setSection(MainSection.LIVE_TV) }
+        return
+    }
     val archiveCategoryIds = remember(allArchiveForServer) {
         allArchiveForServer.flatMap { ch ->
             if (ch.categoryIds.isNotEmpty()) ch.categoryIds else listOf(ch.categoryId)
@@ -110,7 +114,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f).height(50.dp)
+                modifier = Modifier.weight(1f)
             )
             if (state.archiveSearchQuery.isNotEmpty()) {
                 TvActionButton(
@@ -128,6 +132,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                     TvActionButton(
                         text = "${Loc.t("All Categories", lang)} (${allArchiveForServer.size})",
                         accentColor = if (state.archiveCategoryId == "*") TurqAccent else NavySurface,
+                        modifier = Modifier.focusSpot("all", fallback = true),
                         onClick = { vm.selectArchiveCategory("*") }
                     )
                 }
@@ -211,7 +216,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                     }
                     val nowCheck = System.currentTimeMillis()
                     val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
-                    val durBadge = if (ch.archiveHours >= 24) "${ch.archiveHours / 24}d" else "${ch.archiveHours}h"
+                    val durBadge = if (ch.archiveHours >= 24) "${ch.archiveHours / 24} ${Loc.t("days", lang)}" else "${ch.archiveHours} ${Loc.t("hours", lang)}"
 
                     var rowMod: Modifier = Modifier.weight(1f)
                     if (idx == 0) {
@@ -245,7 +250,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                         TvFocusCardStateful(
                             onClick = { vm.openCatchupForChannel(ch) },
                             onLongClick = { vm.openChannelContextMenu(ch) },
-                            modifier = rowMod
+                            modifier = rowMod.focusSpot("arc_${ch.uniqueKey}", start = idx == 0)
                         ) { focused ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
@@ -340,6 +345,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                             text = Loc.t("Watch Live", lang),
                             icon = Icons.Default.PlayArrow,
                             accentColor = NavySurface,
+                            modifier = Modifier.focusSpot("arcl_${ch.uniqueKey}"),
                             onClick = { vm.playChannel(ch, goFullscreen = true) }
                         )
                     }
