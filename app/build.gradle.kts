@@ -22,7 +22,7 @@ val releaseKeyPassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "password")
 
 // Updates come from the GitHub repository that built the APK. It must not be the repository of the Windows version.
 val updateRepository = System.getenv("GITHUB_REPOSITORY")?.takeIf { Regex("[\\w.-]+/[\\w.-]+").matches(it) }
-    ?: "therealpuglatz/chosen-player-android"
+    ?: "therealpuglatz/chosen-player-android-new"
 
 android {
     namespace = "com.chosenplayer.tv"

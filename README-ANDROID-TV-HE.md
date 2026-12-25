@@ -18,7 +18,7 @@
 1. ב-Windows, פתח PowerShell בתיקיית הפרויקט והרץ:
    `powershell -ExecutionPolicy Bypass -File tools\create-signing-key.ps1`
 2. בחר סיסמה. המפתח נשמר בתיקייה `ChosenPlayer-Signing-Key` שבתוך "מסמכים".
-3. צור ב-GitHub מאגר **נפרד** לגרסת האנדרואיד (למשל `chosen-player-android`). אל תשתמש במאגר של גרסת המחשב.
+3. צור ב-GitHub מאגר **נפרד** לגרסת האנדרואיד (למשל `chosen-player-android-new`). אל תשתמש במאגר של גרסת המחשב.
 4. במאגר: **Settings → Secrets and variables → Actions → New repository secret**. הוסף שני סודות:
    - `SIGNING_KEY_BASE64` – כל הטקסט שבקובץ `SIGNING_KEY_BASE64.txt`.
    - `SIGNING_KEY_PASSWORD` – הסיסמה שבחרת.
