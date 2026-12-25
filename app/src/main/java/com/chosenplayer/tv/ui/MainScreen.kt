@@ -269,9 +269,11 @@ fun ChosenPlayerAppRoot(
                 serverId = activeSrv.profile.id,
                 categories = activeSrv.liveCategories,
                 hiddenCategories = state.hiddenCategories,
+                lockedCategories = state.appSettings.lockedCategories,
                 customGroups = state.customGroups,
                 lang = lang,
                 onToggleHideCategory = { catId -> vm.toggleHideCategory(activeSrv.profile.id, catId) },
+                onToggleLockCategory = { catId -> vm.toggleLockCategory(activeSrv.profile.id, catId) },
                 onUnhideAll = { vm.unhideAllCategoriesAndChannels() },
                 onCreateCustomGroup = { vm.createCustomGroup(it) },
                 onDeleteCustomGroup = { vm.deleteCustomGroup(it) },
@@ -295,6 +297,7 @@ fun ChosenPlayerAppRoot(
     if (state.showExitDialog) {
         ExitConfirmDialog(
             lang = lang,
+            isRecording = recState.isRecording,
             onConfirmExit = onConfirmExit,
             onDismiss = { vm.dismissExitDialog() }
         )
@@ -360,6 +363,7 @@ fun ChosenPlayerAppRoot(
             isFavorite = ctxChannel.uniqueKey in state.favorites,
             isRecordingThisChannel = recState.isRecording && recState.channelKey == ctxChannel.uniqueKey,
             isRecordingAny = recState.isRecording,
+            isLocked = ctxChannel.uniqueKey in state.appSettings.lockedChannels,
             customGroups = state.customGroups,
             lang = lang,
             onPlayFullscreen = {
@@ -375,6 +379,7 @@ fun ChosenPlayerAppRoot(
             onOpenExternal = { vm.openChannelInExternalPlayer(ctxChannel) },
             onAssignEpg = { vm.openAssignEpgDialog(ctxChannel) },
             onHideChannel = { vm.toggleHideChannel(ctxChannel) },
+            onToggleLock = { vm.toggleLockChannel(ctxChannel) },
             onToggleCustomGroup = { gId -> vm.toggleChannelInCustomGroup(gId, ctxChannel) },
             onDismiss = { vm.closeChannelContextMenu() }
         )
@@ -4506,7 +4511,7 @@ private fun RecordingsWorkspace(
 
         if (!recState.isRecording && !recState.error.isNullOrBlank()) {
             Text(
-                text = "⚠ ${recState.channelName}: ${recState.error}",
+                text = "⚠ ${recState.channelName}: ${Loc.t(recState.error.orEmpty(), lang)}",
                 color = Color(0xFFFCA5A5),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
@@ -4524,8 +4529,9 @@ private fun RecordingsWorkspace(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(schedList, key = { idx, s -> "sch_${idx}_${s.id}" }) { _, s ->
                     TvActionButton(
-                        text = "⏺ ${s.programTitle.take(18)} (${dateFmt.format(Date(s.startUtcMs))}) ✕",
-                        accentColor = DangerRed.copy(alpha = 0.75f),
+                        text = if (s.problem.isEmpty()) "⏺ ${s.programTitle.take(18)} (${dateFmt.format(Date(s.startUtcMs))}) ✕"
+                        else "⚠ ${s.programTitle.take(18)} (${dateFmt.format(Date(s.startUtcMs))}): ${Loc.t(s.problem, lang)} ✕",
+                        accentColor = if (s.problem.isEmpty()) DangerRed.copy(alpha = 0.75f) else NavySurface,
                         onClick = { vm.cancelScheduledRecording(s.id) }
                     )
                 }
@@ -4841,14 +4847,21 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                         text = (if (s.parentalLockVod) "✓ " else "") + Loc.t("Lock VOD & Series", lang),
                         accentColor = if (s.parentalLockVod) RoyalGold else NavySurface,
                         contentColor = if (s.parentalLockVod) NavyDeep else Color.White,
-                        onClick = { vm.updatePlayerSettings { it.copy(parentalLockVod = !it.parentalLockVod) } }
+                        onClick = { vm.toggleLockVod() }
                     )
                     TvActionButton(
                         text = (if (s.parentalLockSettings) "✓ " else "") + Loc.t("Lock Settings", lang),
                         accentColor = if (s.parentalLockSettings) RoyalGold else NavySurface,
                         contentColor = if (s.parentalLockSettings) NavyDeep else Color.White,
-                        onClick = { vm.updatePlayerSettings { it.copy(parentalLockSettings = !it.parentalLockSettings) } }
+                        onClick = { vm.toggleLockSettings() }
                     )
+                    if (state.parentalUnlocked) {
+                        TvActionButton(
+                            text = Loc.t("Lock Now", lang),
+                            accentColor = TurqAccent,
+                            onClick = { vm.lockNow() }
+                        )
+                    }
                     TvActionButton(
                         text = Loc.t("Clear PIN", lang),
                         accentColor = DangerRed.copy(alpha = 0.8f),
@@ -4856,6 +4869,11 @@ private fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                     )
                 }
             }
+            Text(
+                Loc.t("Single channels are locked from the long-press menu, and groups in Manage Groups", lang),
+                color = TextMuted,
+                fontSize = 13.sp
+            )
         }
 
         // Backup & Restore Card (v2.0)

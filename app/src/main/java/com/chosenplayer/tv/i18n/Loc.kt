@@ -300,7 +300,31 @@ object Loc {
         "Add" to "הוסף",
         "Fit" to "התאם למסך",
         "Stretch" to "מתיחה מלאה",
-        "Zoom" to "זום (מילוי)"
+        "Zoom" to "זום (מילוי)",
+        "PIN must be at least 4 digits" to "הקוד חייב להיות לפחות 4 ספרות",
+        "PIN saved. It will be asked after you leave the app or press Lock Now" to "הקוד נשמר. הוא יתבקש אחרי יציאה מהאפליקציה או לחיצה על נעל עכשיו",
+        "Too many wrong tries. Minutes to wait:" to "יותר מדי ניסיונות שגויים. דקות להמתנה:",
+        "Lock Now" to "נעל עכשיו",
+        "Lock Channel" to "נעל ערוץ",
+        "Unlock Channel" to "בטל נעילת ערוץ",
+        "Lock" to "נעל",
+        "Locked" to "נעול",
+        "Hidden" to "מוסתר",
+        "Visible" to "מוצג",
+        "Hidden and locked groups" to "קבוצות מוסתרות ונעולות",
+        "Single channels are locked from the long-press menu, and groups in Manage Groups" to "ערוץ בודד נועלים בלחיצה ארוכה עליו, וקבוצות שלמות בניהול קבוצות",
+        "(instead of the current recording)" to "(במקום ההקלטה הנוכחית)",
+        "The recording goes on also after you exit" to "ההקלטה תמשיך גם אחרי היציאה",
+        "Recording saved" to "ההקלטה נשמרה",
+        "Recording stopped" to "ההקלטה נעצרה",
+        "Recording failed" to "ההקלטה נכשלה",
+        "No stream data received (0 B)" to "לא התקבל שידור מהשרת",
+        "There is not enough free space" to "אין מספיק מקום פנוי",
+        "Only one channel can be recorded at a time. At the same hour there is also" to "אפשר להקליט רק ערוץ אחד בכל פעם. באותה שעה מתוזמנת גם",
+        "The app or the TV was off" to "לא הוקלט: הטלוויזיה הייתה כבויה",
+        "Only a part was recorded" to "הוקלט רק חלק",
+        "Another channel was being recorded" to "לא הוקלט: ערוץ אחר הוקלט באותו זמן",
+        "The channel is no longer on the server" to "לא הוקלט: הערוץ כבר לא קיים בשרת"
     )
 
     fun t(key: String, lang: String): String {

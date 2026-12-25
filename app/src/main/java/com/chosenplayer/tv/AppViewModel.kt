@@ -20,6 +20,7 @@ import com.chosenplayer.tv.player.ChosenExoPlayer
 import com.chosenplayer.tv.player.NowPlaying
 import com.chosenplayer.tv.player.ReconnectPolicy
 import com.chosenplayer.tv.player.StreamRecorder
+import com.chosenplayer.tv.recording.RecordingCenter
 import com.chosenplayer.tv.sources.*
 import com.chosenplayer.tv.storage.AppStorage
 import com.chosenplayer.tv.storage.SecretStore
@@ -77,7 +78,7 @@ data class AppUiState(
     val showThemesDialog: Boolean = false,
     val showManageGroupsDialog: Boolean = false,
     val showPinDialog: Boolean = false,
-    val pinDialogMode: String = "", // "set_pin", "unlock_vod", "unlock_series", "unlock_settings"
+    val pinDialogMode: String = "", // "set_pin" or "unlock"
     val pinError: String = "",
     val parentalUnlocked: Boolean = false,
     val themeId: String = "coronation",
@@ -203,13 +204,20 @@ data class AppUiState(
     val playingChannel: ChannelItem? get() = (nowPlaying as? NowPlaying.Live)?.channel
 }
 
+private const val MAX_PIN_WAIT_MS = 15 * 60_000L
+
+fun ChannelItem.isLockedIn(settings: AppSettings): Boolean =
+    uniqueKey in settings.lockedChannels ||
+        settings.lockedCategories.isNotEmpty() && (categoryIds + categoryId).any { "$serverId|$it" in settings.lockedCategories }
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val storage = AppStorage(app)
     val epgEngine = EpgEngine(storage)
     val imdbService = ImdbService(storage)
     val subtitleService = SubtitleService(app.filesDir)
     val player = ChosenExoPlayer(app)
-    val recorder = StreamRecorder(app, viewModelScope)
+    private val recordings = ChosenApp.recordings(app)
+    val recorder = recordings.recorder
 
     private val providers = HashMap<String, SourceProvider>()
     private val serverRecipes = HashMap<String, ServerRecipe>()
@@ -245,6 +253,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var liveCategoryLoadJob: Job? = null
     private var pendingStartupChannel: Pair<ChannelItem, Boolean>? = null
     private var activeLiveList: List<ChannelItem> = emptyList()
+    private var afterPin: (() -> Unit)? = null
+
+    private val openApp = object : RecordingCenter.OpenApp {
+        override val player get() = this@AppViewModel.player
+        override fun provider(serverId: String) = providers[serverId]
+        override fun isConnecting(serverId: String) = _ui.value.servers.any { it.profile.id == serverId && it.busy }
+    }
 
     val backup = BackupManager(
         context = app,
@@ -278,10 +293,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.value = _ui.value.copy(epgStatus = status, epgRevision = _ui.value.epgRevision + 1)
             }
         }
-        recorder.onStatusMessage = { msg ->
-            viewModelScope.launch {
-                _ui.value = _ui.value.copy(statusBanner = msg)
-            }
+        recorder.onStatusMessage = { text, detail ->
+            viewModelScope.launch { showBanner(text, detail) }
+        }
+        recordings.openApp = openApp
+        viewModelScope.launch {
+            recordings.schedule.collect { _ui.value = _ui.value.copy(scheduledRecordings = it) }
         }
         player.onLinkRejected = { httpCode -> openFreshLink(httpCode) }
         player.onConnectionLost = { hadPlayed -> scheduleReconnect(hadPlayed) }
@@ -292,7 +309,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val loadedProgress = storage.loadWatchProgress()
         val loadedWatched = storage.loadWatchedEpisodes()
         val loadedWatchlist = storage.loadWatchlist()
-        val loadedSched = storage.loadScheduledRecordings()
         val loadedRem = storage.loadReminders()
         synchronized(recipeSaveLock) {
             serverRecipes.clear()
@@ -300,7 +316,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         _ui.value = _ui.value.copy(
-            scheduledRecordings = loadedSched,
+            scheduledRecordings = recordings.schedule.value,
             reminders = loadedRem,
             appSettings = settings,
             themeId = settings.themeId,
@@ -332,10 +348,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 tick++
                 if (tick % 5 == 0) {
                     saveActiveVodProgressIfNeeded()
+                    recordings.check()
                 }
-                if (tick % 10 == 0) {
-                    checkRemindersAndScheduledRecordings()
-                }
+                if (tick % 10 == 0) checkReminders()
                 if (appVisible) {
                     val minute = System.currentTimeMillis() / 60_000L
                     if (minute != _ui.value.clockMinute) _ui.value = _ui.value.copy(clockMinute = minute)
@@ -407,22 +422,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setSection(sec: MainSection) {
-        val st = _ui.value
-        val pin = st.appSettings.parentalPin
-        if (pin.isNotEmpty() && !st.parentalUnlocked) {
-            if ((sec == MainSection.VOD || sec == MainSection.SERIES) && st.appSettings.parentalLockVod) {
-                _ui.value = st.copy(
-                    showPinDialog = true,
-                    pinDialogMode = if (sec == MainSection.VOD) "unlock_vod" else "unlock_series",
-                    pinError = ""
-                )
-                return
-            }
-            if (sec == MainSection.SETTINGS && st.appSettings.parentalLockSettings) {
-                _ui.value = st.copy(showPinDialog = true, pinDialogMode = "unlock_settings", pinError = "")
-                return
-            }
-        }
+        if (askPin(isSectionLocked(sec)) { applySectionSwitch(sec) }) return
         applySectionSwitch(sec)
     }
 
@@ -620,19 +620,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             try {
-                val provider: SourceProvider = when (p.type) {
-                    SourceType.STALKER -> StalkerProvider(p.id, p.url, SecretStore.unprotect(p.protectedMac)).apply {
-                        val savedRec = synchronized(recipeSaveLock) { serverRecipes[p.id] }
-                        applySavedRecipe(savedRec)
-                        onRecipeChanged = { rec ->
-                            synchronized(recipeSaveLock) {
-                                serverRecipes[p.id] = rec
-                                storage.saveServerRecipes(serverRecipes.toMap())
-                            }
-                        }
+                val recipe = synchronized(recipeSaveLock) { serverRecipes[p.id] }
+                val provider = createProvider(p, recipe) { rec ->
+                    synchronized(recipeSaveLock) {
+                        serverRecipes[p.id] = rec
+                        storage.saveServerRecipes(serverRecipes.toMap())
                     }
-                    SourceType.XTREAM -> XtreamProvider(p.id, p.url, p.username, SecretStore.unprotect(p.protectedPassword))
-                    SourceType.M3U -> M3uProvider(p.id, p.url)
                 }
                 provider.connect { msg ->
                     val pct = inferConnectProgress(msg)
@@ -691,7 +684,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _ui.value = _ui.value.copy(section = MainSection.LIVE_TV)
                     val targetCh = lastCh ?: liveChs.first()
                     val wantFullscreen = lastCh != null
-                    if (_ui.value.showSplash) {
+                    val recording = recorder.active.value
+                    if (needsPin(targetCh)) {
+                        // Nobody asked for it now, so the app does not open with a question
+                        selectChannel(targetCh)
+                    } else if (recording.isRecording && recording.channelKey.startsWith("$serverId|") && !player.isBeingRecorded) {
+                        // A second connection could cut the recording, so watching starts only when the viewer asks for it
+                        selectChannel(targetCh)
+                        showBanner("Recording...", recording.channelName)
+                    } else if (_ui.value.showSplash) {
                         pendingStartupChannel = targetCh to wantFullscreen
                     } else {
                         if (!wantFullscreen) selectChannel(targetCh)
@@ -793,10 +794,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             saved,
             saved.copy(
                 recentChannelKeys = saved.recentChannelKeys.map(::moved),
+                lockedChannels = saved.lockedChannels.map(::moved).toSet(),
                 lastChannelByServer = saved.lastChannelByServer.mapValues { (srv, id) -> if (srv == serverId) renamed[id] ?: id else id }
             )
         ) { storage.saveSettings(it) }
         epgEngine.renameOverrides(byKey)
+        recordings.renameChannels(::moved)
         _ui.value = st.copy(
             appSettings = settings,
             recentChannelKeys = settings.recentChannelKeys,
@@ -805,10 +808,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             customGroups = ifChanged(st.customGroups, st.customGroups.map { it.copy(channelKeys = it.channelKeys.map(::moved)) }) {
                 storage.saveCustomGroups(it)
             },
-            scheduledRecordings = ifChanged(
-                st.scheduledRecordings,
-                st.scheduledRecordings.map { it.copy(channelKey = moved(it.channelKey), channelId = moved(it.channelKey).substringAfter('|')) }
-            ) { storage.saveScheduledRecordings(it) },
             reminders = ifChanged(
                 st.reminders,
                 st.reminders.map { it.copy(channelKey = moved(it.channelKey), channelId = moved(it.channelKey).substringAfter('|')) }
@@ -1124,6 +1123,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playChannel(channel: ChannelItem, goFullscreen: Boolean = true) {
         if (channel.serverId !in providers) return
+        if (askPin(needsPin(channel)) { playChannel(channel, goFullscreen) }) return
         val prevKey = lastLiveKey?.takeIf { it != channel.uniqueKey } ?: _ui.value.previousChannelKey
         lastLiveKey = channel.uniqueKey
         val nextRecent = (listOf(channel.uniqueKey) + _ui.value.recentChannelKeys.filterNot { it == channel.uniqueKey }).take(25)
@@ -1170,6 +1170,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             list = state.servers.firstOrNull { it.profile.id == cur.serverId }?.liveChannels.orEmpty()
                 .filter { it.categoryId == cur.categoryId && (it.uniqueKey == cur.uniqueKey || it.uniqueKey !in state.hiddenChannels) }
         }
+        list = list.filter { it.uniqueKey == cur.uniqueKey || !needsPin(it) }
         val idx = list.indexOfFirst { it.uniqueKey == cur.uniqueKey }
         if (idx < 0) return
         playChannel(list[(idx + delta + list.size) % list.size], goFullscreen = state.isFullscreen)
@@ -1311,6 +1312,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         appVisible = false
         player.pollProgress(force = true)
         saveActiveVodProgressIfNeeded()
+        lockNow()
         val target = _ui.value.nowPlaying ?: return
         if (player.state.value.errorMessage != null) return
         val opening = playbackJob?.isActive == true || !player.hasPicture
@@ -1330,6 +1332,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (appVisible) return
         appVisible = true
         val target = _ui.value.nowPlaying ?: return
+        if (needsPin(target)) {
+            // Somebody else may be holding the remote now
+            val position = player.resumePositionMs()
+            val fullscreen = _ui.value.isFullscreen
+            stopPlayback()
+            _ui.value = _ui.value.copy(isFullscreen = false)
+            askPin(true) {
+                if (target is NowPlaying.Live) {
+                    playChannel(target.channel, fullscreen)
+                } else {
+                    startPlaying(target, position)
+                    _ui.value = _ui.value.copy(isFullscreen = true)
+                }
+            }
+            return
+        }
         if (resumeOnReturn) player.exoPlayer.play()
         resumeOnReturn = false
         if (reopenOnReturn) {
@@ -1425,6 +1443,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openCatchupForChannel(channel: ChannelItem) {
+        if (askPin(needsPin(channel)) { openCatchupForChannel(channel) }) return
         val srv = _ui.value.servers.firstOrNull { it.profile.id == channel.serverId }
         val offset = srv?.profile?.epgOffsetMinutes ?: 0
         val res = epgEngine.resolve(offset, channel)
@@ -1491,6 +1510,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playCatchupProgram(channel: ChannelItem, program: EpgProgram) {
         if (channel.serverId !in providers) return
+        if (askPin(needsPin(channel)) { playCatchupProgram(channel, program) }) return
         startPlaying(NowPlaying.Catchup(channel, program))
         _ui.value = _ui.value.copy(
             showCatchupDialog = false,
@@ -1511,47 +1531,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startRecordingChannel(channel: ChannelItem) {
         val prov = providers[channel.serverId] ?: return
-        val srv = _ui.value.servers.firstOrNull { it.profile.id == channel.serverId }
-        val customUa = srv?.profile?.customUserAgent ?: ""
-        _ui.value = _ui.value.copy(contextMenuChannel = null, statusBanner = "Starting recording: ${channel.name}...")
-
-        // Single-Connection Live Tee: if this channel is already playing in ExoPlayer, tap it directly WITHOUT calling create_link again!
-        if (player.canAttachLiveTap(channel.uniqueKey)) {
-            recorder.startRecording(
-                channelKey = channel.uniqueKey,
-                channelName = channel.name,
-                streamUrl = player.currentUrl,
-                headers = emptyMap(),
-                customUserAgent = customUa,
-                livePlayer = player,
-                urlRefresher = { prov.resolveLiveUrl(channel) }
-            )
-            return
-        }
-
-        // Background / Scheduled recording: resolve fresh link and use Smart Multi-Header/HLS recorder
+        if (askPin(needsPin(channel)) { startRecordingChannel(channel) }) return
+        val userAgent = _ui.value.servers.firstOrNull { it.profile.id == channel.serverId }?.profile?.customUserAgent ?: ""
+        _ui.value = _ui.value.copy(contextMenuChannel = null)
         viewModelScope.launch {
             try {
-                val (url, headers) = prov.resolveLiveUrl(channel)
-                recorder.startRecording(
-                    channelKey = channel.uniqueKey,
-                    channelName = channel.name,
-                    streamUrl = url,
-                    headers = headers,
-                    customUserAgent = customUa,
-                    livePlayer = null,
-                    urlRefresher = { prov.resolveLiveUrl(channel) }
-                )
-                _ui.value = _ui.value.copy(statusBanner = "● Recording: ${channel.name}")
+                recordings.recordNow(channel, prov, userAgent)
+                showBanner("Recording...", channel.name)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                _ui.value = _ui.value.copy(statusBanner = "Record error: ${e.message}")
+                if (e.message == StreamRecorder.NO_ROOM) showBanner(StreamRecorder.NO_ROOM, channel.name)
+                else showBanner("Recording failed", e.message ?: channel.name)
             }
         }
     }
 
     fun stopRecording() {
-        recorder.stopRecording()
+        recordings.stop()
         _ui.value = _ui.value.copy(contextMenuChannel = null)
+    }
+
+    /** [text] is a key of Loc, [detail] is shown as is. */
+    private fun showBanner(text: String, detail: String = "") {
+        val shown = Loc.t(text, _ui.value.language)
+        _ui.value = _ui.value.copy(statusBanner = if (detail.isBlank()) shown else "$shown · $detail")
     }
 
     fun playRecording(item: RecordingFileItem) {
@@ -2104,6 +2108,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openVodDetails(item: VodItem) {
+        if (askPin(isVodLocked()) { openVodDetails(item) }) return
         if (item.isSeries) {
             openSeriesDetails(
                 SeriesItem(
@@ -2132,6 +2137,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playVod(item: VodItem, startPositionMs: Long = 0L) {
         if (item.serverId !in providers) return
+        if (askPin(isVodLocked()) { playVod(item, startPositionMs) }) return
         startPlaying(NowPlaying.Movie(item), startPositionMs)
         _ui.value = _ui.value.copy(
             selectedVod = item,
@@ -2289,6 +2295,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openSeriesDetails(item: SeriesItem) {
         val prov = providers[item.serverId] ?: return
+        if (askPin(isVodLocked()) { openSeriesDetails(item) }) return
         _ui.value = _ui.value.copy(
             selectedSeries = item,
             seriesDetailsItem = item,
@@ -2361,6 +2368,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun playEpisode(series: SeriesItem, ep: EpisodeItem, startPositionMs: Long = -1L) {
         if (ep.serverId !in providers) return
+        if (askPin(isVodLocked()) { playEpisode(series, ep, startPositionMs) }) return
         val effSeriesId = ep.seriesId.ifBlank { series.id }
         val epKey = "${ep.serverId}|ep|$effSeriesId|${ep.seasonNumber}|${ep.episodeNumber}"
         val altEpKey = "${ep.serverId}|ep|${series.id}|${ep.seasonNumber}|${ep.episodeNumber}"
@@ -2862,6 +2870,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resumeSeriesFromProgress(series: SeriesItem, progress: WatchProgressEntry) {
         val prov = providers[series.serverId] ?: return
+        if (askPin(isVodLocked()) { resumeSeriesFromProgress(series, progress) }) return
         val canDirectPlay = progress.streamUrl.isNotBlank() ||
             (prov.type != SourceType.STALKER && progress.itemId.isNotBlank()) ||
             (prov.type == SourceType.STALKER && progress.cmd.isNotBlank())
@@ -2993,6 +3002,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openChannelInExternalPlayer(channel: ChannelItem) {
         val prov = providers[channel.serverId] ?: return
+        if (askPin(needsPin(channel)) { openChannelInExternalPlayer(channel) }) return
         _ui.value = _ui.value.copy(contextMenuChannel = null, statusBanner = "Opening ${channel.name} in external player...")
         viewModelScope.launch {
             try {
@@ -3009,6 +3019,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openVodInExternalPlayer(item: VodItem) {
         val prov = providers[item.serverId] ?: return
+        if (askPin(isVodLocked()) { openVodInExternalPlayer(item) }) return
         _ui.value = _ui.value.copy(vodDetailsItem = null, statusBanner = "Opening ${item.name} in external player...")
         viewModelScope.launch {
             try {
@@ -3032,42 +3043,133 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _ui.value = _ui.value.copy(appSettings = updated)
     }
 
+    // ==================== PARENTAL LOCK ====================
+
+    private fun isLockOn(): Boolean = _ui.value.appSettings.parentalPin.isNotEmpty() && !_ui.value.parentalUnlocked
+
+    private fun isVodLocked(): Boolean = isLockOn() && _ui.value.appSettings.parentalLockVod
+
+    private fun isSectionLocked(sec: MainSection): Boolean = when (sec) {
+        MainSection.VOD, MainSection.SERIES -> isVodLocked()
+        MainSection.SETTINGS -> isLockOn() && _ui.value.appSettings.parentalLockSettings
+        else -> false
+    }
+
+    private fun needsPin(channel: ChannelItem): Boolean = isLockOn() && channel.isLockedIn(_ui.value.appSettings)
+
+    private fun needsPin(target: NowPlaying): Boolean = when (target) {
+        is NowPlaying.Live -> needsPin(target.channel)
+        is NowPlaying.Catchup -> needsPin(target.channel)
+        is NowPlaying.Movie, is NowPlaying.Episode -> isVodLocked()
+        is NowPlaying.Radio, is NowPlaying.Recording -> false
+    }
+
+    /** Every way to locked content goes through here. Returns true when the PIN is asked first, and [then] runs after the right one. */
+    private fun askPin(needed: Boolean, then: () -> Unit): Boolean {
+        if (!needed) return false
+        afterPin = then
+        _ui.value = _ui.value.copy(showPinDialog = true, pinDialogMode = "unlock", pinError = "")
+        return true
+    }
+
+    /** The PIN is asked again from now on. */
+    fun lockNow() {
+        if (_ui.value.appSettings.parentalPin.isEmpty() || !_ui.value.parentalUnlocked) return
+        _ui.value = _ui.value.copy(parentalUnlocked = false)
+        if (isVodLocked()) _ui.value = _ui.value.copy(vodDetailsItem = null, seriesDetailsItem = null)
+        if (isSectionLocked(_ui.value.section)) _ui.value = _ui.value.copy(section = MainSection.HOME)
+    }
+
     fun openSetPinDialog() {
+        if (askPin(isLockOn()) { openSetPinDialog() }) return
+        afterPin = null
         _ui.value = _ui.value.copy(showPinDialog = true, pinDialogMode = "set_pin", pinError = "")
     }
 
     fun closePinDialog() {
+        afterPin = null
         _ui.value = _ui.value.copy(showPinDialog = false, pinError = "")
     }
 
     fun clearParentalPin() {
-        updatePlayerSettings { it.copy(parentalPin = "", parentalLockVod = false, parentalLockSettings = false) }
-        _ui.value = _ui.value.copy(parentalUnlocked = true, showPinDialog = false, pinError = "")
+        if (askPin(isLockOn()) { clearParentalPin() }) return
+        saveLock {
+            it.copy(
+                parentalPin = "", parentalLockVod = false, parentalLockSettings = false,
+                lockedCategories = emptySet(), lockedChannels = emptySet(), pinFailures = 0, pinBlockedUntilMs = 0L
+            )
+        }
+        closePinDialog()
+    }
+
+    fun toggleLockVod() = changeLock { it.copy(parentalLockVod = !it.parentalLockVod) }
+
+    fun toggleLockSettings() = changeLock { it.copy(parentalLockSettings = !it.parentalLockSettings) }
+
+    fun toggleLockCategory(serverId: String, categoryId: String) =
+        changeLock { it.copy(lockedCategories = it.lockedCategories.toggled("$serverId|$categoryId")) }
+
+    fun toggleLockChannel(channel: ChannelItem) {
+        closeChannelContextMenu()
+        changeLock { it.copy(lockedChannels = it.lockedChannels.toggled(channel.uniqueKey)) }
+    }
+
+    private fun Set<String>.toggled(key: String): Set<String> = if (key in this) this - key else this + key
+
+    private fun changeLock(transform: (AppSettings) -> AppSettings) {
+        if (askPin(isLockOn()) { changeLock(transform) }) return
+        if (_ui.value.appSettings.parentalPin.isEmpty()) {
+            openSetPinDialog()
+            afterPin = { changeLock(transform) }
+            return
+        }
+        saveLock(transform)
+    }
+
+    private fun saveLock(transform: (AppSettings) -> AppSettings) {
+        val updated = transform(storage.loadSettings())
+        storage.saveSettings(updated)
+        _ui.value = _ui.value.copy(appSettings = updated)
     }
 
     fun submitPin(pin: String) {
         val clean = pin.trim()
-        val mode = _ui.value.pinDialogMode
-        if (mode == "set_pin") {
+        val lang = _ui.value.language
+        if (_ui.value.pinDialogMode == "set_pin") {
             if (clean.length < 4) {
-                _ui.value = _ui.value.copy(pinError = "PIN must be at least 4 digits")
+                _ui.value = _ui.value.copy(pinError = Loc.t("PIN must be at least 4 digits", lang))
                 return
             }
-            updatePlayerSettings { it.copy(parentalPin = clean) }
-            _ui.value = _ui.value.copy(showPinDialog = false, pinError = "", parentalUnlocked = true, statusBanner = "Parental PIN saved")
+            saveLock { it.copy(parentalPin = clean, pinFailures = 0, pinBlockedUntilMs = 0L) }
+            showBanner("PIN saved. It will be asked after you leave the app or press Lock Now")
+            pinAccepted()
             return
         }
 
-        if (clean == _ui.value.appSettings.parentalPin) {
-            _ui.value = _ui.value.copy(showPinDialog = false, pinError = "", parentalUnlocked = true)
-            when (mode) {
-                "unlock_vod" -> applySectionSwitch(MainSection.VOD)
-                "unlock_series" -> applySectionSwitch(MainSection.SERIES)
-                "unlock_settings" -> applySectionSwitch(MainSection.SETTINGS)
-            }
+        val settings = _ui.value.appSettings
+        val now = System.currentTimeMillis()
+        // Not more than the longest wait, also when the clock of the TV was wrong and moved back
+        val waitMs = (settings.pinBlockedUntilMs - now).coerceAtMost(MAX_PIN_WAIT_MS)
+        if (waitMs > 0L) {
+            _ui.value = _ui.value.copy(pinError = "${Loc.t("Too many wrong tries. Minutes to wait:", lang)} ${(waitMs + 59_999L) / 60_000L}")
+        } else if (clean == settings.parentalPin) {
+            if (settings.pinFailures > 0) saveLock { it.copy(pinFailures = 0, pinBlockedUntilMs = 0L) }
+            pinAccepted()
         } else {
-            _ui.value = _ui.value.copy(pinError = "Wrong PIN")
+            val failures = settings.pinFailures + 1
+            val block = if (failures < 5) 0L else (60_000L shl (failures - 5).coerceAtMost(4)).coerceAtMost(MAX_PIN_WAIT_MS)
+            saveLock { it.copy(pinFailures = failures, pinBlockedUntilMs = if (block > 0L) now + block else 0L) }
+            _ui.value = _ui.value.copy(
+                pinError = if (block > 0L) "${Loc.t("Too many wrong tries. Minutes to wait:", lang)} ${block / 60_000L}" else Loc.t("Wrong PIN", lang)
+            )
         }
+    }
+
+    private fun pinAccepted() {
+        val then = afterPin
+        afterPin = null
+        _ui.value = _ui.value.copy(showPinDialog = false, pinError = "", parentalUnlocked = true)
+        then?.invoke()
     }
 
     // ==================== BACKUP & RESTORE ====================
@@ -3242,29 +3344,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun scheduleRecording(channel: ChannelItem, program: EpgProgram) {
-        val item = ScheduledRecording(
-            serverId = channel.serverId,
-            channelId = channel.id,
-            channelKey = channel.uniqueKey,
-            channelName = channel.name,
-            programTitle = program.title,
-            startUtcMs = program.startUtcMs,
-            endUtcMs = program.endUtcMs
+        if (askPin(needsPin(channel)) { scheduleRecording(channel, program) }) return
+        val overlap = recordings.add(
+            ScheduledRecording(
+                serverId = channel.serverId,
+                channelId = channel.id,
+                channelKey = channel.uniqueKey,
+                channelName = channel.name,
+                programTitle = program.title,
+                startUtcMs = program.startUtcMs,
+                endUtcMs = program.endUtcMs
+            )
         )
-        val next = (_ui.value.scheduledRecordings + item).sortedBy { it.startUtcMs }
-        storage.saveScheduledRecordings(next)
-        _ui.value = _ui.value.copy(
-            scheduledRecordings = next,
-            epgGridProgramAction = null,
-            statusBanner = "Scheduled: ${program.title}"
-        )
+        _ui.value = _ui.value.copy(epgGridProgramAction = null)
+        if (overlap == null) showBanner("Recording scheduled", program.title)
+        else showBanner("Only one channel can be recorded at a time. At the same hour there is also", overlap.programTitle)
     }
 
-    fun cancelScheduledRecording(id: String) {
-        val next = _ui.value.scheduledRecordings.filterNot { it.id == id }
-        storage.saveScheduledRecordings(next)
-        _ui.value = _ui.value.copy(scheduledRecordings = next)
-    }
+    fun cancelScheduledRecording(id: String) = recordings.cancel(id)
 
     fun addProgramReminder(channel: ChannelItem, program: EpgProgram) {
         val item = ProgramReminder(
@@ -3290,44 +3387,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _ui.value = _ui.value.copy(reminders = next)
     }
 
-    private fun checkRemindersAndScheduledRecordings() {
+    private fun checkReminders() {
         val now = System.currentTimeMillis()
-        val allChs = _ui.value.servers.filter { it.connected }.flatMap { it.liveChannels }.associateBy { it.uniqueKey }
-
-        // 1. Check due reminders
-        val dueRem = _ui.value.reminders.firstOrNull { !it.triggered && it.startUtcMs <= now && (now - it.startUtcMs) < 10 * 60_000L }
-        if (dueRem != null) {
-            val nextRem = _ui.value.reminders.map { if (it.id == dueRem.id) it.copy(triggered = true) else it }
-            storage.saveReminders(nextRem)
-            _ui.value = _ui.value.copy(reminders = nextRem, statusBanner = "🔔 ${dueRem.programTitle} (${dueRem.channelName})")
-            allChs[dueRem.channelKey]?.let { ch ->
-                playChannel(ch, goFullscreen = true)
-            }
+        val waiting = _ui.value.reminders.filter { now - it.startUtcMs < 10 * 60_000L }
+        val due = waiting.firstOrNull { !it.triggered && it.startUtcMs <= now }
+        val next = waiting.map { if (it.id == due?.id) it.copy(triggered = true) else it }
+        if (next != _ui.value.reminders) {
+            storage.saveReminders(next)
+            _ui.value = _ui.value.copy(reminders = next)
         }
-
-        // 2. Check due scheduled recordings
-        val dueRec = _ui.value.scheduledRecordings.firstOrNull { !it.started && it.startUtcMs <= now && it.endUtcMs > now }
-        if (dueRec != null && !recorder.active.value.isRecording) {
-            val ch = allChs[dueRec.channelKey]
-            if (ch != null) {
-                val nextSched = _ui.value.scheduledRecordings.map { if (it.id == dueRec.id) it.copy(started = true) else it }
-                storage.saveScheduledRecordings(nextSched)
-                _ui.value = _ui.value.copy(scheduledRecordings = nextSched)
-                toggleRecordChannel(ch)
-            }
-        }
-
-        // 3. Auto-stop finished scheduled recording
-        val activeRec = recorder.active.value
-        if (activeRec.isRecording) {
-            val finished = _ui.value.scheduledRecordings.firstOrNull {
-                it.started && it.channelKey == activeRec.channelKey && it.endUtcMs <= now
-            }
-            if (finished != null) {
-                stopRecording()
-                cancelScheduledRecording(finished.id)
-            }
-        }
+        if (due == null) return
+        _ui.value = _ui.value.copy(statusBanner = "🔔 ${due.programTitle} (${due.channelName})")
+        _ui.value.servers.firstOrNull { it.connected && it.profile.id == due.serverId }?.liveChannels
+            ?.firstOrNull { it.uniqueKey == due.channelKey }
+            ?.let { playChannel(it, goFullscreen = true) }
     }
 
     // ==================== v2.2 QR PHONE PAIRING, VESPERTV SHELL & HOME HUB ====================
@@ -3416,7 +3489,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         runCatching { pairingServer?.stop() }
         pairingServer = null
-        recorder.stopRecording()
+        // The recording goes on by itself: it loses the connection of the player and opens its own
+        if (recordings.openApp === openApp) {
+            recordings.openApp = null
+            recorder.onStatusMessage = null
+        }
         player.release()
     }
 }

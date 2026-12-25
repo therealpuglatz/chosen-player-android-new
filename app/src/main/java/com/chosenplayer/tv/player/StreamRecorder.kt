@@ -13,6 +13,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -46,6 +47,10 @@ class StreamRecorder(
     companion object {
         private const val UA_VLC = "VLC/3.0.20 LibVLC/3.0.20"
         private const val UA_LAVF = "Lavf/60.16.100"
+        /** A key of Loc, used as an error text. */
+        const val NO_ROOM = "There is not enough free space"
+        private const val ROOM_TO_START = 500L * 1024 * 1024
+        private const val ROOM_TO_GO_ON = 200L * 1024 * 1024
         private const val UA_CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     }
 
@@ -57,7 +62,10 @@ class StreamRecorder(
         .build()
 
     @Volatile var customDirPath: String = ""
-    @Volatile var onStatusMessage: ((String) -> Unit)? = null
+
+    /** A text that is a key of Loc, and a detail that is shown as is. */
+    @Volatile var onStatusMessage: ((String, String) -> Unit)? = null
+    @Volatile var freeBytes: () -> Long = { recordingsDir.usableSpace }
 
     val recordingsDir: File
         get() {
@@ -79,13 +87,49 @@ class StreamRecorder(
     private val _files = MutableStateFlow<List<RecordingFileItem>>(emptyList())
     val files: StateFlow<List<RecordingFileItem>> = _files
 
-    private var recordJob: Job? = null
-    @Volatile private var activeCall: Call? = null
-    @Volatile private var activePlayerRef: ChosenExoPlayer? = null
-    @Volatile private var activeTapRef: ExoStreamTap? = null
+    /** One recording. An old one may still be closing its connection when the next one already runs. */
+    private class Session {
+        var job: Job? = null
+        @Volatile var call: Call? = null
+        @Volatile var player: ChosenExoPlayer? = null
+        @Volatile var tap: ExoStreamTap? = null
+        @Volatile var noRoom: Boolean = false
+        var lastShownMs: Long = 0L
+        var lastRoomCheckMs: Long = 0L
+
+        fun release() {
+            tap?.let { t -> runCatching { player?.detachLiveTap(t) } }
+            tap = null
+            player = null
+            runCatching { call?.cancel() }
+            call = null
+        }
+    }
+
+    private class NoRoomException : Exception(NO_ROOM)
+
+    @Volatile private var current: Session? = null
 
     init {
         refreshFiles()
+    }
+
+    fun hasRoom(): Boolean = freeBytes() >= ROOM_TO_START
+
+    private fun update(session: Session, change: (ActiveRecordingState) -> ActiveRecordingState) {
+        _active.update { if (current === session) change(it) else it }
+    }
+
+    private fun showProgress(session: Session, holder: LazyOutputHolder) {
+        val now = System.currentTimeMillis()
+        if (now - session.lastShownMs < 1_000L) return
+        session.lastShownMs = now
+        update(session) { it.copy(bytesWritten = holder.bytesWritten) }
+        if (now - session.lastRoomCheckMs >= 5_000L) {
+            session.lastRoomCheckMs = now
+            // A completely full storage breaks the TV itself, not only the recording
+            if (freeBytes() < ROOM_TO_GO_ON) session.noRoom = true
+        }
     }
 
     private class LazyOutputHolder(private val outFile: File) {
@@ -150,6 +194,8 @@ class StreamRecorder(
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val outFile = File(recordingsDir, "${safeName}_$stamp.ts")
 
+        val session = Session()
+        current = session
         _active.value = ActiveRecordingState(
             isRecording = true,
             channelKey = channelKey,
@@ -160,7 +206,7 @@ class StreamRecorder(
             error = null
         )
 
-        recordJob = scope.launch(Dispatchers.IO) {
+        session.job = scope.launch(Dispatchers.IO) {
             val holder = LazyOutputHolder(outFile)
             var failureReason: String? = null
             try {
@@ -168,8 +214,7 @@ class StreamRecorder(
                 var usedTee = false
                 if (livePlayer != null && livePlayer.canAttachLiveTap(channelKey)) {
                     usedTee = true
-                    onStatusMessage?.invoke("● Recording (Live Tee): $channelName")
-                    recordViaLiveTee(channelKey, livePlayer, holder)
+                    recordViaLiveTee(session, channelKey, livePlayer, holder)
                 }
 
                 // Phase 2: Standalone Smart HTTP/HLS Recording (for background/scheduled recordings,
@@ -191,6 +236,7 @@ class StreamRecorder(
                         throw IllegalStateException("Could not resolve stream URL for recording")
                     }
                     recordStandaloneLoop(
+                        session = session,
                         initialUrl = targetUrl,
                         initialHeaders = targetHeaders,
                         customUserAgent = customUserAgent,
@@ -207,50 +253,41 @@ class StreamRecorder(
             } catch (e: Exception) {
                 failureReason = e.message ?: "Recording failed"
             } finally {
-                detachActiveTap()
-                activeCall = null
+                session.release()
                 holder.closeQuietly()
 
                 val finalBytes = holder.bytesWritten
                 if (outFile.exists() && outFile.length() == 0L) {
                     runCatching { outFile.delete() }
                 }
-
-                val hadMeaningfulData = finalBytes > 64L * 1024L
-                val finalErr = if (!hadMeaningfulData) failureReason else null
-                _active.value = _active.value.copy(
-                    isRecording = false,
-                    bytesWritten = finalBytes,
-                    error = finalErr
-                )
-                refreshFiles()
-
-                val statusText = when {
-                    finalErr != null -> "Recording failed ($channelName): $finalErr"
-                    finalBytes > 0L -> "Recording saved: $channelName (${formatBytes(finalBytes)})"
-                    else -> "Recording stopped ($channelName)"
+                // Otherwise the user stopped it or another recording took its place, and that was already reported
+                if (current === session) {
+                    val finalErr = failureReason?.takeIf { it == NO_ROOM || finalBytes <= 64L * 1024L }
+                    update(session) { it.copy(isRecording = false, bytesWritten = finalBytes, error = finalErr) }
+                    current = null
+                    when {
+                        finalErr != null -> onStatusMessage?.invoke(finalErr, channelName)
+                        finalBytes > 0L -> onStatusMessage?.invoke("Recording saved", "$channelName (${formatBytes(finalBytes)})")
+                        else -> onStatusMessage?.invoke("Recording stopped", channelName)
+                    }
                 }
-                onStatusMessage?.invoke(statusText)
+                refreshFiles()
             }
         }
     }
 
     private suspend fun recordViaLiveTee(
+        session: Session,
         channelKey: String,
         livePlayer: ChosenExoPlayer,
         holder: LazyOutputHolder
     ) {
         val teeEnded = CompletableDeferred<Boolean>()
-        var lastEmitMs = System.currentTimeMillis()
         val tap = ExoStreamTap(
             channelKey = channelKey,
             onBytes = { buf, off, len ->
                 holder.writeChunk(buf, off, len, alignMpegTs = true)
-                val now = System.currentTimeMillis()
-                if (now - lastEmitMs >= 1000L) {
-                    lastEmitMs = now
-                    _active.value = _active.value.copy(bytesWritten = holder.bytesWritten)
-                }
+                showProgress(session, holder)
             },
             onStreamSwitchedOrStopped = {
                 teeEnded.complete(true)
@@ -258,14 +295,15 @@ class StreamRecorder(
         )
 
         if (!livePlayer.attachLiveTap(tap)) return
-        activePlayerRef = livePlayer
-        activeTapRef = tap
+        session.player = livePlayer
+        session.tap = tap
 
         val startedMs = System.currentTimeMillis()
         try {
             while (!teeEnded.isCompleted) {
                 val finished = withTimeoutOrNull(1000L) { teeEnded.await() }
                 if (finished != null) break
+                if (session.noRoom) throw NoRoomException()
                 // If ExoPlayer delivered 0 bytes for 6 seconds (e.g. paused or stalled), fall back to standalone HTTP/HLS!
                 if (holder.bytesWritten == 0L && System.currentTimeMillis() - startedMs >= 6_000L) {
                     break
@@ -273,15 +311,14 @@ class StreamRecorder(
             }
         } finally {
             livePlayer.detachLiveTap(tap)
-            if (activeTapRef === tap) {
-                activeTapRef = null
-                activePlayerRef = null
-            }
-            _active.value = _active.value.copy(bytesWritten = holder.bytesWritten)
+            session.tap = null
+            session.player = null
+            update(session) { it.copy(bytesWritten = holder.bytesWritten) }
         }
     }
 
     private suspend fun recordStandaloneLoop(
+        session: Session,
         initialUrl: String,
         initialHeaders: Map<String, String>,
         customUserAgent: String,
@@ -295,7 +332,7 @@ class StreamRecorder(
 
         while (currentCoroutineContext().isActive) {
             try {
-                val (resp, winHeaders, finalUrl) = openWithSmartLadder(currentUrl, currentHeaders, customUserAgent)
+                val (resp, winHeaders, finalUrl) = openWithSmartLadder(session, currentUrl, currentHeaders, customUserAgent)
                 resp.use { r ->
                     currentHeaders = winHeaders
                     val ct = (r.header("Content-Type") ?: "").lowercase(Locale.ROOT)
@@ -305,7 +342,7 @@ class StreamRecorder(
 
                     if (looksHls) {
                         val initialBody = r.body?.string().orEmpty()
-                        recordHls(finalUrl, initialBody, winHeaders, holder)
+                        recordHls(session, finalUrl, initialBody, winHeaders, holder)
                         return
                     }
 
@@ -319,36 +356,37 @@ class StreamRecorder(
                         if (firstRead >= 7 && String(buf, 0, 7, Charsets.US_ASCII) == "#EXTM3U") {
                             val rest = inp.readBytes()
                             val playlistText = String(buf, 0, firstRead, Charsets.UTF_8) + String(rest, Charsets.UTF_8)
-                            recordHls(finalUrl, playlistText, winHeaders, holder)
+                            recordHls(session, finalUrl, playlistText, winHeaders, holder)
                             return
                         }
 
                         holder.writeChunk(buf, 0, firstRead, alignMpegTs = holder.bytesWritten == 0L)
                         retries = 0
                         lastErr = null
-                        var lastEmit = System.currentTimeMillis()
-                        _active.value = _active.value.copy(bytesWritten = holder.bytesWritten)
+                        showProgress(session, holder)
 
                         while (currentCoroutineContext().isActive) {
                             val n = inp.read(buf)
                             if (n <= 0) break
                             holder.writeChunk(buf, 0, n, alignMpegTs = false)
-                            val now = System.currentTimeMillis()
-                            if (now - lastEmit >= 1000L) {
-                                lastEmit = now
-                                _active.value = _active.value.copy(bytesWritten = holder.bytesWritten)
-                            }
+                            showProgress(session, holder)
+                            if (session.noRoom) throw NoRoomException()
                         }
                     }
                 }
+                // The server closed the broadcast: connect again, but not in a tight loop
+                delay(1_000L)
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: NoRoomException) {
                 throw e
             } catch (e: Exception) {
                 if (!currentCoroutineContext().isActive) throw CancellationException("Recording stopped")
                 lastErr = e
                 retries++
-                if (retries > 3) throw e
-                delay(1500L)
+                // Once it worked, an interruption of a few minutes must not end the recording
+                if (retries > (if (holder.bytesWritten > 0L) 20 else 3)) throw e
+                delay((1_500L * retries).coerceAtMost(20_000L))
                 if (urlRefresher != null) {
                     runCatching { urlRefresher.invoke() }.getOrNull()?.let { (freshUrl, freshHdrs) ->
                         if (freshUrl.isNotBlank()) {
@@ -363,6 +401,7 @@ class StreamRecorder(
     }
 
     private suspend fun recordHls(
+        session: Session,
         playlistUrl: String,
         initialText: String?,
         headers: Map<String, String>,
@@ -372,7 +411,6 @@ class StreamRecorder(
         var pendingText = initialText
         val seen = HashSet<String>()
         val seenOrder = ArrayDeque<String>()
-        var lastEmit = System.currentTimeMillis()
         var emptyPolls = 0
 
         while (currentCoroutineContext().isActive) {
@@ -383,7 +421,7 @@ class StreamRecorder(
                 baseUrl = mediaPlaylistUrl
                 pendingText = null
             } else {
-                val (resp, finalUrl) = executeFollowingRedirects(mediaPlaylistUrl, headers)
+                val (resp, finalUrl) = executeFollowingRedirects(session, mediaPlaylistUrl, headers)
                 resp.use { r ->
                     baseUrl = finalUrl
                     text = r.body?.string().orEmpty()
@@ -433,7 +471,7 @@ class StreamRecorder(
                 while (seenOrder.size > 500) seen.remove(seenOrder.removeFirst())
 
                 try {
-                    val (segResp, _) = executeFollowingRedirects(segUrl, headers)
+                    val (segResp, _) = executeFollowingRedirects(session, segUrl, headers)
                     segResp.use { sr ->
                         val body = sr.body ?: return@use
                         body.byteStream().use { inp ->
@@ -446,17 +484,14 @@ class StreamRecorder(
                         }
                     }
                     downloaded++
-                    val now = System.currentTimeMillis()
-                    if (now - lastEmit >= 1000L) {
-                        lastEmit = now
-                        _active.value = _active.value.copy(bytesWritten = holder.bytesWritten)
-                    }
+                    showProgress(session, holder)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                 }
             }
 
+            if (session.noRoom) throw NoRoomException()
             if (isEndList) break
             if (downloaded == 0) {
                 emptyPolls++
@@ -470,6 +505,7 @@ class StreamRecorder(
     }
 
     private fun openWithSmartLadder(
+        session: Session,
         url: String,
         portalHeaders: Map<String, String>,
         customUserAgent: String
@@ -493,7 +529,7 @@ class StreamRecorder(
         var firstError: Exception? = null
         for ((attUrl, attHdrs) in attempts) {
             try {
-                val (resp, finalUrl) = executeFollowingRedirects(attUrl, attHdrs)
+                val (resp, finalUrl) = executeFollowingRedirects(session, attUrl, attHdrs)
                 return Triple(resp, attHdrs, finalUrl)
             } catch (e: CancellationException) {
                 throw e
@@ -505,6 +541,7 @@ class StreamRecorder(
     }
 
     private fun executeFollowingRedirects(
+        session: Session,
         url: String,
         headers: Map<String, String>
     ): Pair<Response, String> {
@@ -521,7 +558,7 @@ class StreamRecorder(
             if (!hasUa) rb.header("User-Agent", UA_VLC)
 
             val call = recordHttpClient.newCall(rb.build())
-            activeCall = call
+            session.call = call
             val resp = call.execute()
             val code = resp.code
             if (code in listOf(301, 302, 303, 307, 308)) {
@@ -572,38 +609,27 @@ class StreamRecorder(
         }
     }
 
-    private fun detachActiveTap() {
-        val p = activePlayerRef
-        val t = activeTapRef
-        activePlayerRef = null
-        activeTapRef = null
-        if (p != null && t != null) {
-            runCatching { p.detachLiveTap(t) }
-        }
-    }
-
     fun stopRecording(emitSavedStatus: Boolean = true) {
-        detachActiveTap()
-        val call = activeCall
-        activeCall = null
-        runCatching { call?.cancel() }
-        recordJob?.cancel()
-        recordJob = null
+        val session = current
+        current = null
+        session?.release()
+        session?.job?.cancel()
         val cur = _active.value
         if (cur.isRecording) {
             _active.value = cur.copy(isRecording = false)
             if (emitSavedStatus && cur.bytesWritten > 0L) {
-                onStatusMessage?.invoke("Recording saved: ${cur.channelName} (${formatBytes(cur.bytesWritten)})")
+                onStatusMessage?.invoke("Recording saved", "${cur.channelName} (${formatBytes(cur.bytesWritten)})")
             }
         }
         refreshFiles()
     }
 
     fun refreshFiles() {
-        val list = recordingsDir.listFiles()
-            ?.filter { it.isFile && (it.name.endsWith(".ts", true) || it.name.endsWith(".mp4", true)) && it.length() > 0L }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map { f ->
+        // Also the ones from before another folder was chosen
+        val list = listOf(recordingsDir, defaultRecordingsDir).distinct().flatMap { it.listFiles().orEmpty().toList() }
+            .filter { it.isFile && (it.name.endsWith(".ts", true) || it.name.endsWith(".mp4", true)) && it.length() > 0L }
+            .sortedByDescending { it.lastModified() }
+            .map { f ->
                 val chName = f.nameWithoutExtension.substringBeforeLast("_").substringBeforeLast("_").replace('_', ' ')
                 RecordingFileItem(
                     filePath = f.absolutePath,
@@ -613,7 +639,6 @@ class StreamRecorder(
                     lastModifiedMs = f.lastModified()
                 )
             }
-            ?: emptyList()
         _files.value = list
     }
 

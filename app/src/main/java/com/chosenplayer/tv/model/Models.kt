@@ -278,7 +278,10 @@ data class AppSettings(
     val parentalPin: String = "",
     val parentalLockVod: Boolean = false,
     val parentalLockSettings: Boolean = false,
-    val lockedCategories: Set<String> = emptySet(),
+    val lockedCategories: Set<String> = emptySet(), // "serverId|categoryId"
+    val lockedChannels: Set<String> = emptySet(),
+    val pinFailures: Int = 0,
+    val pinBlockedUntilMs: Long = 0L,
     // v2.0 Recent channel history
     val recentChannelKeys: List<String> = emptyList(),
     // v2.1 System, PVR, Remote Mapping & Custom XMLTV
@@ -299,7 +302,9 @@ data class ScheduledRecording(
     val programTitle: String = "",
     val startUtcMs: Long = 0L,
     val endUtcMs: Long = 0L,
-    val started: Boolean = false
+    val started: Boolean = false,
+    // Why there is no recording, as a key of Loc. Empty while there still can be one.
+    val problem: String = ""
 )
 
 @Serializable

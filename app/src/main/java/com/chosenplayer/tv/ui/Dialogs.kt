@@ -32,6 +32,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +61,7 @@ fun ChannelActionsDialog(
     isFavorite: Boolean,
     isRecordingThisChannel: Boolean,
     isRecordingAny: Boolean,
+    isLocked: Boolean,
     customGroups: List<CustomGroup>,
     lang: String,
     onPlayFullscreen: () -> Unit,
@@ -68,6 +71,7 @@ fun ChannelActionsDialog(
     onOpenExternal: () -> Unit,
     onAssignEpg: () -> Unit,
     onHideChannel: () -> Unit,
+    onToggleLock: () -> Unit,
     onToggleCustomGroup: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -186,7 +190,7 @@ fun ChannelActionsDialog(
                     )
                     Text(
                         text = if (isRecordingThisChannel) Loc.t("Stop Recording", lang)
-                        else if (isRecordingAny) "${Loc.t("Record Now", lang)} (replace)"
+                        else if (isRecordingAny) "${Loc.t("Record Now", lang)} ${Loc.t("(instead of the current recording)", lang)}"
                         else Loc.t("Record Now", lang),
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp
@@ -276,6 +280,13 @@ fun ChannelActionsDialog(
                     icon = Icons.Default.VisibilityOff,
                     accentColor = DangerRed.copy(alpha = 0.75f),
                     onClick = onHideChannel
+                )
+                TvActionButton(
+                    text = Loc.t(if (isLocked) "Unlock Channel" else "Lock Channel", lang),
+                    icon = if (isLocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                    accentColor = if (isLocked) RoyalGold else NavySurface,
+                    contentColor = if (isLocked) NavyDeep else Color.White,
+                    onClick = onToggleLock
                 )
                 TvActionButton(
                     text = Loc.t("Close", lang),
@@ -1330,6 +1341,7 @@ fun CatchupArchiveDialog(
 @Composable
 fun ExitConfirmDialog(
     lang: String,
+    isRecording: Boolean,
     onConfirmExit: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1364,6 +1376,14 @@ fun ExitConfirmDialog(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium
             )
+            if (isRecording) {
+                Text(
+                    text = Loc.t("The recording goes on also after you exit", lang),
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally)
@@ -1500,9 +1520,11 @@ fun ManageGroupsDialog(
     serverId: String,
     categories: List<CategoryInfo>,
     hiddenCategories: Set<String>,
+    lockedCategories: Set<String>,
     customGroups: List<CustomGroup>,
     lang: String,
     onToggleHideCategory: (String) -> Unit,
+    onToggleLockCategory: (String) -> Unit,
     onUnhideAll: () -> Unit,
     onCreateCustomGroup: (String) -> Unit,
     onDeleteCustomGroup: (String) -> Unit,
@@ -1594,7 +1616,7 @@ fun ManageGroupsDialog(
 
             HorizontalDivider(color = NavyBorder)
             Text(
-                text = Loc.t("Hidden Groups", lang),
+                text = Loc.t("Hidden and locked groups", lang),
                 color = TurqBright,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
@@ -1606,34 +1628,47 @@ fun ManageGroupsDialog(
             ) {
                 itemsIndexed(categories, key = { idx, c -> "hc_${idx}_${c.id}" }) { _, cat ->
                     val isHidden = "$serverId|${cat.id}" in hiddenCategories
-                    TvFocusCard(
-                        onClick = { onToggleHideCategory(cat.id) },
-                        selected = isHidden,
-                        modifier = Modifier.fillMaxWidth()
+                    val isLocked = "$serverId|${cat.id}" in lockedCategories
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        TvFocusCard(
+                            onClick = { onToggleHideCategory(cat.id) },
+                            selected = isHidden,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text(
-                                text = cat.name,
-                                color = if (isHidden) TextMuted else Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = if (isHidden) "🙈 Hidden" else "👁 Visible",
-                                color = if (isHidden) Color(0xFFFCA5A5) else TurqBright,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = cat.name,
+                                    color = if (isHidden) TextMuted else Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = if (isHidden) "🙈 ${Loc.t("Hidden", lang)}" else "👁 ${Loc.t("Visible", lang)}",
+                                    color = if (isHidden) Color(0xFFFCA5A5) else TurqBright,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
+                        TvActionButton(
+                            text = Loc.t(if (isLocked) "Locked" else "Lock", lang),
+                            icon = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            accentColor = if (isLocked) RoyalGold else NavySurface,
+                            contentColor = if (isLocked) NavyDeep else Color.White,
+                            onClick = { onToggleLockCategory(cat.id) }
+                        )
                     }
                 }
             }
@@ -1649,7 +1684,7 @@ fun PinPromptDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var pin by remember { mutableStateOf("") }
+    var pin by remember(mode) { mutableStateOf("") }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1675,6 +1710,8 @@ fun PinPromptDialog(
                 onValueChange = { if (it.length <= 8 && it.all { ch -> ch.isDigit() }) pin = it },
                 placeholder = { Text("0000", color = TextMuted) },
                 singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = RoyalGold,
                     unfocusedBorderColor = NavyBorder,
@@ -1697,7 +1734,10 @@ fun PinPromptDialog(
                     accentColor = RoyalGold,
                     contentColor = NavyDeep,
                     enabled = pin.length >= 4,
-                    onClick = { onSubmit(pin) }
+                    onClick = {
+                        onSubmit(pin)
+                        pin = ""
+                    }
                 )
             }
         }
