@@ -1,6 +1,7 @@
 package com.chosenplayer.tv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -19,6 +20,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -51,6 +53,10 @@ fun ChosenPlayerAppRoot(
     var somethingMarked by remember { mutableStateOf(false) }
     val screenVisible = !state.isFullscreen && !state.showSplash
 
+    // Asked for the servers: at them, and not at the page of the settings from last time. Has to run before the next one.
+    LaunchedEffect(state.section) {
+        if (state.section == MainSection.SERVERS) screenFocus.startSettingsAt(if (state.servers.isEmpty()) "add" else "page_SERVERS")
+    }
     LaunchedEffect(state.section, screenVisible, screenFocus.requests) {
         if (screenVisible) screenFocus.place()
     }
@@ -60,6 +66,14 @@ fun ChosenPlayerAppRoot(
             delay(350)
             screenFocus.again()
         }
+    }
+
+    // What just happened, for a moment
+    var notice by remember { mutableStateOf("") }
+    LaunchedEffect(state.statusBanner) {
+        notice = state.statusBanner
+        delay(3_000L + 50L * notice.length)
+        notice = ""
     }
 
     Box(modifier = Modifier.fillMaxSize().background(if (state.isFullscreen) Color.Black else NavyMain)) {
@@ -74,22 +88,22 @@ fun ChosenPlayerAppRoot(
                     .background(NavyMain)
                     .onFocusChanged { somethingMarked = it.hasFocus }
                     .onPreviewKeyEvent {
-                        if (it.type == KeyEventType.KeyDown) screenFocus.keyPressed = true
+                        if (it.type == KeyEventType.KeyDown) screenFocus.onKey(it.nativeKeyEvent.keyCode)
                         false
                     }
             ) {
                 val sidebarExpanded = state.sidebarPinned ||
                     sidebarHasFocus ||
-                    state.section == MainSection.HOME ||
-                    state.section == MainSection.SERVERS
+                    state.section == MainSection.HOME
                 NavigationSidebar(
                     state = state,
-                    recordingsCount = recFiles.size,
                     isRecording = recState.isRecording,
                     compact = isCompactPhone,
                     expanded = sidebarExpanded,
-                    onFocusStateChanged = { sidebarHasFocus = it },
-                    onTogglePin = { vm.toggleSidebarPinned() },
+                    onFocusStateChanged = {
+                        // Opened only when asked for: its width moves everything on the screen
+                        sidebarHasFocus = it && (sidebarHasFocus || screenFocus.onMenuMarked())
+                    },
                     onSelectSection = { vm.setSection(it) }
                 )
 
@@ -100,15 +114,9 @@ fun ChosenPlayerAppRoot(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    TopHeaderStrip(
-                        state = state,
-                        recState = recState,
-                        onStopRecording = { vm.stopRecording() },
-                        onOpenThemes = { vm.openThemesDialog() },
-                        onToggleLanguage = {
-                            vm.setLanguage(if (state.language == "he") "en" else "he")
-                        }
-                    )
+                    if (state.section.menuEntry == MainSection.FAVORITES) {
+                        LibraryTabs(state.section, lang) { vm.setSection(it) }
+                    }
 
                     Box(
                         modifier = Modifier
@@ -117,8 +125,10 @@ fun ChosenPlayerAppRoot(
                             .enterFromSideAt { screenFocus.find()?.requester }
                             .focusGroup()
                     ) {
-                        screenFocus.section = state.section
-                        screens.SaveableStateProvider(state.section.name) {
+                        // The servers are a page of the settings
+                        val screen = if (state.section == MainSection.SERVERS) MainSection.SETTINGS else state.section
+                        screenFocus.section = screen
+                        screens.SaveableStateProvider(screen.name) {
                         CompositionLocalProvider(LocalScreenFocus provides screenFocus) {
                         when (state.section) {
                             MainSection.HOME -> HomeWorkspace(vm = vm, state = state)
@@ -141,8 +151,7 @@ fun ChosenPlayerAppRoot(
                             MainSection.FAVORITES -> FavoritesWorkspace(vm = vm, state = state)
                             MainSection.HISTORY -> HistoryWorkspace(vm = vm, state = state)
                             MainSection.RECORDINGS -> RecordingsWorkspace(vm = vm, recState = recState, files = recFiles, lang = lang)
-                            MainSection.SERVERS -> ServersWorkspace(vm = vm, state = state)
-                            MainSection.SETTINGS -> SettingsWorkspace(vm = vm, state = state)
+                            MainSection.SERVERS, MainSection.SETTINGS -> SettingsWorkspace(vm = vm, state = state)
                         }
                         }
                         }
@@ -223,6 +232,24 @@ fun ChosenPlayerAppRoot(
             )
         }
 
+        if (screenVisible && notice.isNotBlank()) {
+            Text(
+                text = notice,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 22.dp)
+                    .widthIn(max = 620.dp)
+                    .background(NavyDeep.copy(alpha = 0.96f), RoundedCornerShape(12.dp))
+                    .border(1.dp, RoyalGold.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 18.dp, vertical = 11.dp)
+            )
+        }
+
         // Layer 4: Animated Fullscreen Launch Splash Screen (Fix #11)
         if (state.showSplash) {
             LaunchSplashScreen(onFinished = { vm.dismissSplash() })
@@ -241,16 +268,6 @@ fun ChosenPlayerAppRoot(
 
     // Backup & Restore Dialog
     BackupDialogHost(backup = vm.backup, lang = lang)
-
-    // Themes Selector Dialog
-    if (state.showThemesDialog) {
-        ThemesDialog(
-            currentThemeId = state.themeId,
-            lang = lang,
-            onSelectTheme = { vm.setTheme(it) },
-            onDismiss = { vm.closeThemesDialog() }
-        )
-    }
 
     // Manage Groups & Hidden Categories Dialog (v2.0)
     if (state.showManageGroupsDialog) {

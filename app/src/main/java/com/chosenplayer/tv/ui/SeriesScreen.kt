@@ -75,7 +75,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).leaveWithArrows(state.seriesSearchQuery)
             )
             if (state.seriesSearchQuery.isNotEmpty()) {
                 TvActionButton(
@@ -342,6 +342,11 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                 OnRealChange("${state.seriesCategoryId}|${state.activeServerId}") {
                     seriesGridState.scrollToItem(0)
                 }
+                val hasShelf = state.seriesSearchQuery.isBlank() && seriesWatchlist.isNotEmpty()
+                RevealLast(
+                    indexOf = { key -> state.seriesItems.indexOfFirst { "i_${it.uniqueKey}" == key }.let { if (it >= 0 && hasShelf) it + 1 else it } },
+                    scrollTo = { seriesGridState.scrollToItem(it) }
+                )
                 val nearBottom by remember(state.seriesItems.size) {
                     derivedStateOf {
                         val lastIdx = seriesGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -361,7 +366,7 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                     contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    if (state.seriesSearchQuery.isBlank() && seriesWatchlist.isNotEmpty()) {
+                    if (hasShelf) {
                         item(key = "ser_wl_shelf", span = { GridItemSpan(maxLineSpan) }) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(seriesWatchlist, key = { idx, w -> "swl_${idx}_${w.mediaKey}" }) { _, wl ->

@@ -195,6 +195,7 @@ fun TvActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    description: String? = null, // for a button that has only an icon
     accentColor: Color = TurqAccent,
     contentColor: Color = Color.White,
     enabled: Boolean = true
@@ -233,21 +234,23 @@ fun TvActionButton(
     ) {
         CompositionLocalProvider(LocalContentColor provides finalFg) {
             Row(
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                modifier = Modifier.heightIn(min = 41.dp).padding(horizontal = 13.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (icon != null) {
-                    Icon(imageVector = icon, contentDescription = null, tint = finalFg, modifier = Modifier.size(17.dp))
+                    Icon(imageVector = icon, contentDescription = description, tint = finalFg, modifier = Modifier.size(17.dp))
                 }
-                Text(
-                    text = text,
-                    color = finalFg,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (text.isNotEmpty()) {
+                    Text(
+                        text = text,
+                        color = finalFg,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -277,7 +280,7 @@ fun TvNavRailButton(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp)
+            .padding(vertical = 2.dp)
             .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape, focusedShape = shape),
         colors = ClickableSurfaceDefaults.colors(
@@ -304,7 +307,7 @@ fun TvNavRailButton(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 10.dp),
+                        .height(36.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(imageVector = icon, contentDescription = label, tint = finalFg, modifier = Modifier.size(22.dp))
@@ -313,7 +316,8 @@ fun TvNavRailButton(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .height(36.dp)
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {

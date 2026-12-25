@@ -263,14 +263,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _ui.value = _ui.value.copy(showExitDialog = false)
     }
 
-    fun openThemesDialog() {
-        _ui.value = _ui.value.copy(showThemesDialog = true)
-    }
-
-    fun closeThemesDialog() {
-        _ui.value = _ui.value.copy(showThemesDialog = false)
-    }
-
     fun setTheme(themeId: String) {
         applyAppThemePreset(themeId)
         val cur = storage.loadSettings()
@@ -344,11 +336,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ==================== v2.2 QR PHONE PAIRING, VESPERTV SHELL & HOME HUB ====================
 
     fun toggleLiveWideEpgMode() {
-        _ui.value = _ui.value.copy(liveWideEpgMode = !_ui.value.liveWideEpgMode)
+        saveLook { it.copy(liveAsList = !it.liveAsList) }
     }
 
     fun toggleSidebarPinned() {
-        _ui.value = _ui.value.copy(sidebarPinned = !_ui.value.sidebarPinned)
+        saveLook { it.copy(menuAlwaysOpen = !it.menuAlwaysOpen) }
+    }
+
+    /** Without touching the player, so the small picture goes on. */
+    private fun saveLook(change: (AppSettings) -> AppSettings) {
+        val updated = change(storage.loadSettings())
+        storage.saveSettings(updated)
+        _ui.value = _ui.value.copy(appSettings = updated)
     }
 
     fun shiftInlineEpgHours(delta: Int) {

@@ -71,7 +71,7 @@ internal fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).leaveWithArrows(state.radioSearchQuery)
             )
             if (state.radioSearchQuery.isNotEmpty()) {
                 TvActionButton(
@@ -160,12 +160,8 @@ internal fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Default.GraphicEq else Icons.Default.Radio,
-                                    contentDescription = null,
-                                    tint = if (isPlaying) RoyalGold else TurqBright,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                ChannelLogo(station.logoUrl, 34.dp, Icons.Default.Radio)
+                                if (isPlaying) Icon(Icons.Default.GraphicEq, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(20.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     TvMarqueeText(
                                         text = station.name,

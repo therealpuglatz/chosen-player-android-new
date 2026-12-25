@@ -75,7 +75,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).leaveWithArrows(state.vodSearchQuery)
             )
             if (state.vodSearchQuery.isNotEmpty()) {
                 TvActionButton(
@@ -344,6 +344,11 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                 OnRealChange("${state.vodCategoryId}|${state.activeServerId}") {
                     vodGridState.scrollToItem(0)
                 }
+                val hasShelf = state.vodSearchQuery.isBlank() && (continueVod.isNotEmpty() || vodWatchlist.isNotEmpty())
+                RevealLast(
+                    indexOf = { key -> state.vodItems.indexOfFirst { "i_${it.uniqueKey}" == key }.let { if (it >= 0 && hasShelf) it + 1 else it } },
+                    scrollTo = { vodGridState.scrollToItem(it) }
+                )
                 val nearBottom by remember(state.vodItems.size) {
                     derivedStateOf {
                         val lastIdx = vodGridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -363,7 +368,7 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                     contentPadding = PaddingValues(top = 4.dp, bottom = 18.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    if (state.vodSearchQuery.isBlank() && (continueVod.isNotEmpty() || vodWatchlist.isNotEmpty())) {
+                    if (hasShelf) {
                         item(key = "vod_cw_shelf", span = { GridItemSpan(maxLineSpan) }) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(continueVod, key = { idx, e -> "cw_${idx}_${e.mediaKey}" }) { _, entry ->

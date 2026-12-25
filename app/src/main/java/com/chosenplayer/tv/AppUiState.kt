@@ -35,7 +35,6 @@ data class AppUiState(
     val showExitDialog: Boolean = false,
     val deleteQuestion: String = "", // a key of Loc, empty while nothing is asked
     val deleteName: String = "",
-    val showThemesDialog: Boolean = false,
     val showManageGroupsDialog: Boolean = false,
     val showPinDialog: Boolean = false,
     val pinDialogMode: String = "", // "set_pin" or "unlock"
@@ -64,8 +63,6 @@ data class AppUiState(
     val showQrPairingDialog: Boolean = false,
     val qrPairingUrl: String = "",
     val qrPairingMessage: String = "",
-    val liveWideEpgMode: Boolean = true,
-    val sidebarPinned: Boolean = false,
     val inlineEpgOffsetHours: Int = 0,
     val vodNextPage: Int = 1,
     val vodHasMore: Boolean = false,
@@ -161,5 +158,7 @@ data class AppUiState(
     val updateDownloadPct: Int? = null,
     val updateMessage: String = ""
 ) {
+    val liveWideEpgMode: Boolean get() = !appSettings.liveAsList
+    val sidebarPinned: Boolean get() = appSettings.menuAlwaysOpen
     val playingChannel: ChannelItem? get() = (nowPlaying as? NowPlaying.Live)?.channel
 }

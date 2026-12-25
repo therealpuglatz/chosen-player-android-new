@@ -12,14 +12,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chosenplayer.tv.*
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.ui.components.TvActionButton
-import com.chosenplayer.tv.ui.components.TvFocusCardStateful
-import com.chosenplayer.tv.ui.components.TvMarqueeText
 import com.chosenplayer.tv.ui.theme.*
 
 // ==================== 6. FAVORITES WORKSPACE ====================
@@ -40,10 +37,16 @@ internal fun FavoritesWorkspace(vm: AppViewModel, state: AppUiState) {
         columns = GridCells.Adaptive(minSize = 230.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(4.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         itemsIndexed(favChannels, key = { idx, ch -> "${idx}_${ch.uniqueKey}" }) { idx, ch ->
-            TvFocusCardStateful(
+            ChannelCard(
+                vm = vm,
+                state = state,
+                channel = ch,
+                modifier = Modifier.fillMaxWidth().focusSpot("ch_${ch.uniqueKey}", start = idx == 0),
+                onLongClick = { if (!ch.isRadio) vm.openChannelContextMenu(ch) },
                 onClick = {
                     if (ch.isRadio) {
                         vm.setSection(MainSection.RADIO)
@@ -51,28 +54,8 @@ internal fun FavoritesWorkspace(vm: AppViewModel, state: AppUiState) {
                     } else {
                         vm.playChannel(ch, goFullscreen = true)
                     }
-                },
-                onLongClick = { if (!ch.isRadio) vm.openChannelContextMenu(ch) },
-                modifier = Modifier.fillMaxWidth().focusSpot("ch_${ch.uniqueKey}", start = idx == 0)
-            ) { focused ->
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(if (ch.isRadio) "📻" else "★", color = RoyalGold, fontSize = 18.sp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        TvMarqueeText(
-                            text = ch.name,
-                            isFocused = focused,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(ch.categoryName, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = TurqBright)
                 }
-            }
+            )
         }
     }
 }
@@ -117,32 +100,18 @@ internal fun HistoryWorkspace(vm: AppViewModel, state: AppUiState) {
             columns = GridCells.Adaptive(minSize = 230.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(4.dp),
             modifier = Modifier.weight(1f)
         ) {
             itemsIndexed(recentChannels, key = { idx, ch -> "hist_${idx}_${ch.uniqueKey}" }) { idx, ch ->
-                TvFocusCardStateful(
-                    onClick = { vm.playChannel(ch, goFullscreen = true) },
+                ChannelCard(
+                    vm = vm,
+                    state = state,
+                    channel = ch,
+                    modifier = Modifier.fillMaxWidth().focusSpot("ch_${ch.uniqueKey}", start = idx == 0),
                     onLongClick = { vm.openChannelContextMenu(ch) },
-                    modifier = Modifier.fillMaxWidth().focusSpot("ch_${ch.uniqueKey}", start = idx == 0)
-                ) { focused ->
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Default.History, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(20.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            TvMarqueeText(
-                                text = ch.name,
-                                isFocused = focused,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(ch.categoryName, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = TurqBright)
-                    }
-                }
+                    onClick = { vm.playChannel(ch, goFullscreen = true) }
+                )
             }
         }
     }

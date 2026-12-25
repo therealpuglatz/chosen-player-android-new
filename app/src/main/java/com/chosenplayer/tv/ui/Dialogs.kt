@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -50,10 +49,10 @@ import com.chosenplayer.tv.ui.components.AppDialog
 import com.chosenplayer.tv.ui.components.TvActionButton
 import com.chosenplayer.tv.ui.components.TvFocusCard
 import com.chosenplayer.tv.ui.theme.*
-import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChannelActionsDialog(
@@ -1401,117 +1400,6 @@ fun ConfirmDialog(
                     accentColor = DangerRed,
                     onClick = onConfirm
                 )
-            }
-        }
-    }
-}
-
-@Composable
-fun ThemesDialog(
-    currentThemeId: String,
-    lang: String,
-    onSelectTheme: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val activeFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        delay(60)
-        runCatching { activeFocus.requestFocus() }
-    }
-
-    AppDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 420.dp, max = 600.dp)
-                .background(NavyPanel, RoundedCornerShape(20.dp))
-                .border(2.dp, RoyalGold.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Default.Palette, contentDescription = null, tint = RoyalGold)
-                    Text(
-                        text = Loc.t("Choose Theme", lang),
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-                TvActionButton(
-                    text = Loc.t("Close", lang),
-                    icon = Icons.Default.Close,
-                    accentColor = NavySurface,
-                    onClick = onDismiss
-                )
-            }
-
-            HorizontalDivider(color = NavyBorder)
-
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                AppThemePreset.entries.forEach { preset ->
-                    val isSelected = preset.id.equals(currentThemeId, ignoreCase = true)
-                    TvFocusCard(
-                        onClick = { onSelectTheme(preset.id) },
-                        selected = isSelected,
-                        modifier = if (isSelected) Modifier.fillMaxWidth().focusRequester(activeFocus) else Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            // 3-circle color swatch preview
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                preset.swatches.forEach { sw ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(sw)
-                                            .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = preset.displayTitle(lang),
-                                    color = Color.White,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Text(
-                                    text = preset.displaySubtitle(lang),
-                                    color = TextMuted,
-                                    fontSize = 13.sp
-                                )
-                            }
-                            if (isSelected) {
-                                Text(
-                                    text = "✓ ${Loc.t("Active", lang)}",
-                                    color = RoyalGoldLight,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }

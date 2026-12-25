@@ -114,7 +114,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                     focusedTextColor = Color.White,
                     unfocusedTextColor = TextPrimary
                 ),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).leaveWithArrows(state.archiveSearchQuery)
             )
             if (state.archiveSearchQuery.isNotEmpty()) {
                 TvActionButton(
@@ -187,20 +187,18 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
             val arcListState = rememberLazyListState()
             val arcScope = rememberCoroutineScope()
             val firstArcFocus = remember { FocusRequester() }
-            val lastArcFocus = remember { FocusRequester() }
-            var arcWrapTarget by remember { mutableStateOf<String?>(null) }
+            var arcWrapTarget by remember { mutableStateOf(false) }
 
             LaunchedEffect(arcWrapTarget, channels.size) {
-                val target = arcWrapTarget ?: return@LaunchedEffect
-                val req = if (target == "first") firstArcFocus else lastArcFocus
+                if (!arcWrapTarget) return@LaunchedEffect
                 repeat(6) {
                     delay(35)
-                    if (runCatching { req.requestFocus(); true }.getOrDefault(false)) {
-                        arcWrapTarget = null
+                    if (runCatching { firstArcFocus.requestFocus(); true }.getOrDefault(false)) {
+                        arcWrapTarget = false
                         return@LaunchedEffect
                     }
                 }
-                arcWrapTarget = null
+                arcWrapTarget = false
             }
 
             LazyColumn(
@@ -222,20 +220,12 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                     if (idx == 0) {
                         rowMod = rowMod
                             .focusRequester(firstArcFocus)
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP && channels.size > 1) {
-                                    arcWrapTarget = "last"
-                                    arcScope.launch { arcListState.scrollToItem(channels.lastIndex) }
-                                    true
-                                } else false
-                            }
                     }
                     if (idx == channels.lastIndex) {
                         rowMod = rowMod
-                            .focusRequester(lastArcFocus)
                             .onPreviewKeyEvent { ev ->
                                 if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && channels.size > 1) {
-                                    arcWrapTarget = "first"
+                                    arcWrapTarget = true
                                     arcScope.launch { arcListState.scrollToItem(0) }
                                     true
                                 } else false

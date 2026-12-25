@@ -127,7 +127,9 @@ class GuideTest {
         assertEquals("Alpha 3", engine.resolve(0, channel("a", tvg = "1")).now())
         assertEquals("Beta 3", engine.resolve(0, channel("b", tvg = "1")).now())
         assertNull(engine.resolve(0, channel("c", tvg = "1")).now())
+        assertEquals("the guides of the servers are counted", 2, engine.totalIndexedChannels)
         engine.setServerGuide("a", emptyList())
+        assertEquals(1, engine.totalIndexedChannels)
         assertNull(engine.resolve(0, channel("a", tvg = "1")).now())
     }
 

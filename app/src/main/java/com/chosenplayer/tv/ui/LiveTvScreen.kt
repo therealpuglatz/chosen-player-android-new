@@ -1,11 +1,12 @@
 package com.chosenplayer.tv.ui
 
 import android.view.KeyEvent
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -23,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
@@ -33,8 +35,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -128,7 +132,7 @@ internal fun LiveTvWorkspace(
     val screenFocus = LocalScreenFocus.current
 
     // Coming in, and coming back from the full screen: at the channel that is chosen
-    LaunchedEffect(state.fullscreenExitNonce) {
+    LaunchedEffect(state.fullscreenExitNonce, state.liveWideEpgMode) {
         val chosen = channels.firstOrNull { it.uniqueKey == state.selectedChannel?.uniqueKey } ?: channels.firstOrNull()
         if (chosen != null) {
             channelListState.scrollToItem(channels.indexOf(chosen))
@@ -138,8 +142,9 @@ internal fun LiveTvWorkspace(
 
     OnRealChange("${state.categorySwitchNonce}") { channelListState.scrollToItem(0) }
 
+    val wide = !isCompact && state.liveWideEpgMode
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
+        if (!wide || connectedServers.size > 1 || state.liveSearchQuery.isNotEmpty()) Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -170,22 +175,17 @@ internal fun LiveTvWorkspace(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (!isCompact) {
-                if (state.liveWideEpgMode) {
-                    TvActionButton(text = "‹", accentColor = NavySurface, onClick = { vm.shiftInlineEpgHours(-1) })
-                    TvActionButton(text = Loc.t("Now", lang), accentColor = NavySurface, onClick = { vm.resetInlineEpgHours() })
-                    TvActionButton(text = "›", accentColor = NavySurface, onClick = { vm.shiftInlineEpgHours(1) })
-                }
+            if (!isCompact && !wide) {
                 TvActionButton(
-                    text = if (state.liveWideEpgMode) Loc.t("Classic View", lang) else Loc.t("4.5h EPG", lang),
-                    icon = if (state.liveWideEpgMode) Icons.Default.ViewList else Icons.Default.GridView,
-                    accentColor = if (state.liveWideEpgMode) NavySurface else TurqAccent,
+                    text = Loc.t("4.5h EPG", lang),
+                    icon = Icons.Default.GridView,
+                    accentColor = NavySurface,
                     onClick = { vm.toggleLiveWideEpgMode() }
                 )
             }
         }
 
-        if (!isCompact && state.liveWideEpgMode) {
+        if (wide) {
             VesperLiveTvWideWorkspace(
                 vm = vm,
                 state = state,
@@ -249,6 +249,8 @@ internal fun LiveTvWorkspace(
                 LazyColumn(
                     state = catListState,
                     modifier = Modifier
+                        .enterFromSideAt { screenFocus?.requester("cat_${state.selectedCategoryId}") }
+                        .focusGroup()
                         .width(190.dp)
                         .fillMaxHeight()
                         .background(NavyPanel, RoundedCornerShape(12.dp))
@@ -271,7 +273,7 @@ internal fun LiveTvWorkspace(
                             onClick = { vm.selectCategory("*") },
                             onFocused = { vm.onCategoryFocused("*") },
                             selected = state.selectedCategoryId == "*" && state.liveSearchQuery.isBlank(),
-                            modifier = Modifier.fillMaxWidth().then(if (isLastCat) wrapCatDownMod() else Modifier)
+                            modifier = Modifier.fillMaxWidth().focusSpot("cat_*").then(if (isLastCat) wrapCatDownMod() else Modifier)
                         ) { focused ->
                             TvMarqueeText(
                                 text = "${Loc.t("All Categories", lang)} (${activeServer.liveChannels.size})",
@@ -289,7 +291,7 @@ internal fun LiveTvWorkspace(
                             onClick = { vm.selectCategory(cid) },
                             onFocused = { vm.onCategoryFocused(cid) },
                             selected = state.selectedCategoryId == cid && state.liveSearchQuery.isBlank(),
-                            modifier = Modifier.fillMaxWidth().then(if (isLastCat) wrapCatDownMod() else Modifier)
+                            modifier = Modifier.fillMaxWidth().focusSpot("cat_$cid").then(if (isLastCat) wrapCatDownMod() else Modifier)
                         ) { focused ->
                             TvMarqueeText(
                                 text = "★ ${grp.name} (${grp.channelKeys.size})",
@@ -307,7 +309,7 @@ internal fun LiveTvWorkspace(
                             onClick = { vm.selectCategory(cat.id) },
                             onFocused = { vm.onCategoryFocused(cat.id) },
                             selected = state.selectedCategoryId == cat.id && state.liveSearchQuery.isBlank(),
-                            modifier = Modifier.fillMaxWidth().then(if (isLastCat) wrapCatDownMod() else Modifier)
+                            modifier = Modifier.fillMaxWidth().focusSpot("cat_${cat.id}").then(if (isLastCat) wrapCatDownMod() else Modifier)
                         ) { focused ->
                             TvMarqueeText(
                                 text = cat.name,
@@ -342,6 +344,7 @@ internal fun LiveTvWorkspace(
                         fontWeight = FontWeight.Bold
                     )
                     Row(
+                        modifier = Modifier.padding(start = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -759,8 +762,9 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
 ) {
     val lang = state.language
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    var catColumnFocused by remember { mutableStateOf(false) }
-    val catWidth by animateDpAsState(targetValue = if (catColumnFocused) 186.dp else 46.dp, label = "liveCatWidth")
+    val screenFocus = LocalScreenFocus.current
+    val actionsFocus = remember { FocusRequester() }
+    val hebrew = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     val sel = state.selectedChannel ?: channels.firstOrNull()
     val selEpg = remember(sel?.uniqueKey, state.epgRevision) {
@@ -778,17 +782,17 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
     val windowDurationMs = 270L * 60_000L // 4.5 hours (9 x 30-min slots)
     val windowEndMs = windowStartMs + windowDurationMs
 
-    // TOP HALF (~43%): 16:9 Live Preview + Clean VesperTV Program Details Card
+    // Above: the small picture and what is on
     Row(
         modifier = Modifier
-            .weight(0.43f)
+            .weight(0.37f)
             .fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .weight(0.55f)
                 .fillMaxHeight()
+                .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Color.Black)
                 .border(1.5.dp, RoyalGold.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
@@ -799,10 +803,9 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
 
         Column(
             modifier = Modifier
-                .weight(0.45f)
+                .weight(1f)
                 .fillMaxHeight()
                 .background(NavyPanel, RoundedCornerShape(14.dp))
-                .border(1.dp, NavyBorder.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -857,12 +860,17 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                     color = TextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 17.sp,
-                    maxLines = 3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusProperties { down = screenFocus?.requester("ch_${sel.uniqueKey}") ?: FocusRequester.Default }
+                        .focusGroup()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     TvActionButton(
@@ -870,26 +878,49 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                         icon = Icons.Default.Fullscreen,
                         accentColor = RoyalGold,
                         contentColor = NavyDeep,
+                        modifier = Modifier.focusRequester(actionsFocus),
                         onClick = {
                             if (state.previewingChannelKey == sel.uniqueKey) vm.setFullscreen(true)
                             else vm.playChannel(sel, goFullscreen = true)
                         }
                     )
-                    TvActionButton(
-                        text = "↺",
-                        accentColor = if (sel.hasArchive) TurqAccent else NavySurface,
-                        onClick = { vm.openCatchupForChannel(sel) }
-                    )
+                    if (sel.hasArchive) {
+                        TvActionButton(
+                            text = "",
+                            icon = Icons.Default.Replay,
+                            description = Loc.t("Archive", lang),
+                            accentColor = NavySurface,
+                            onClick = { vm.openCatchupForChannel(sel) }
+                        )
+                    }
                     val isRecSel = recState.isRecording && recState.channelKey == sel.uniqueKey
                     TvActionButton(
-                        text = if (isRecSel) "⏹" else "⏺",
-                        accentColor = if (isRecSel) DangerRed else Color(0xFFB91C1C),
+                        text = "",
+                        icon = if (isRecSel) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                        description = Loc.t(if (isRecSel) "Stop Recording" else "Record Now", lang),
+                        accentColor = if (isRecSel) DangerRed else NavySurface,
+                        contentColor = if (isRecSel) Color.White else Color(0xFFFF6B6B),
                         onClick = { vm.toggleRecordChannel(sel) }
                     )
+                    val isFavSel = sel.uniqueKey in state.favorites
                     TvActionButton(
-                        text = if (sel.uniqueKey in state.favorites) "★" else "☆",
+                        text = "",
+                        icon = if (isFavSel) Icons.Default.Star else Icons.Default.StarBorder,
+                        description = Loc.t("Favorites", lang),
                         accentColor = NavySurface,
+                        contentColor = if (isFavSel) RoyalGold else Color.White,
                         onClick = { vm.toggleFavorite(sel) }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TvActionButton(text = "‹", accentColor = NavySurface, onClick = { vm.shiftInlineEpgHours(-1) })
+                    TvActionButton(text = Loc.t("Now", lang), accentColor = NavySurface, onClick = { vm.resetInlineEpgHours() })
+                    TvActionButton(text = "›", accentColor = NavySurface, onClick = { vm.shiftInlineEpgHours(1) })
+                    TvActionButton(
+                        text = "",
+                        icon = Icons.Default.ViewList,
+                        description = Loc.t("Classic View", lang),
+                        accentColor = NavySurface,
+                        onClick = { vm.toggleLiveWideEpgMode() }
                     )
                 }
             } else {
@@ -898,10 +929,10 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
         }
     }
 
-    // BOTTOM HALF (~57%): Collapsible Categories Column + Wide 4.5-Hour EPG Timeline Grid!
+    // Below: the categories and the channels with their programs by the hour
     Row(
         modifier = Modifier
-            .weight(0.57f)
+            .weight(0.63f)
             .fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -954,11 +985,12 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
         LazyColumn(
             state = catListState,
             modifier = Modifier
-                .width(catWidth)
+                .enterFromSideAt { screenFocus?.requester("cat_${state.selectedCategoryId}") }
+                .focusGroup()
+                .width(168.dp)
                 .fillMaxHeight()
                 .background(NavyPanel, RoundedCornerShape(12.dp))
                 .border(1.dp, NavyBorder.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                .onFocusChanged { catColumnFocused = it.hasFocus }
                 .padding(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -968,21 +1000,15 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                     onClick = { vm.selectCategory("*") },
                     onFocused = { vm.onCategoryFocused("*") },
                     selected = state.selectedCategoryId == "*" && state.liveSearchQuery.isBlank(),
-                    modifier = Modifier.fillMaxWidth().then(wrapWCatUpMod()).then(if (isOnly) wrapWCatDownMod() else Modifier)
+                    modifier = Modifier.fillMaxWidth().focusSpot("cat_*").then(wrapWCatUpMod()).then(if (isOnly) wrapWCatDownMod() else Modifier)
                 ) { focused ->
-                    if (!catColumnFocused) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.GridView, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(16.dp))
-                        }
-                    } else {
-                        TvMarqueeText(
-                            text = "${Loc.t("All Categories", lang)} (${activeServer.liveChannels.size})",
-                            isFocused = focused,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                        )
-                    }
+                    TvMarqueeText(
+                        text = "${Loc.t("All Categories", lang)} (${activeServer.liveChannels.size})",
+                        isFocused = focused,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                    )
                 }
             }
             itemsIndexed(state.customGroups, key = { idx, g -> "wcg_${idx}_${g.id}" }) { idx, grp ->
@@ -992,22 +1018,16 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                     onClick = { vm.selectCategory(cid) },
                     onFocused = { vm.onCategoryFocused(cid) },
                     selected = state.selectedCategoryId == cid && state.liveSearchQuery.isBlank(),
-                    modifier = Modifier.fillMaxWidth().then(if (isLast) wrapWCatDownMod() else Modifier)
+                    modifier = Modifier.fillMaxWidth().focusSpot("cat_$cid").then(if (isLast) wrapWCatDownMod() else Modifier)
                 ) { focused ->
-                    if (!catColumnFocused) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.Star, contentDescription = null, tint = RoyalGoldLight, modifier = Modifier.size(16.dp))
-                        }
-                    } else {
-                        TvMarqueeText(
-                            text = "★ ${grp.name}",
-                            isFocused = focused,
-                            color = RoyalGoldLight,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                        )
-                    }
+                    TvMarqueeText(
+                        text = "★ ${grp.name}",
+                        isFocused = focused,
+                        color = RoyalGoldLight,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                    )
                 }
             }
             itemsIndexed(visibleLiveCats, key = { idx, c -> "wcat_${idx}_${c.id}" }) { idx, cat ->
@@ -1016,20 +1036,14 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                     onClick = { vm.selectCategory(cat.id) },
                     onFocused = { vm.onCategoryFocused(cat.id) },
                     selected = state.selectedCategoryId == cat.id && state.liveSearchQuery.isBlank(),
-                    modifier = Modifier.fillMaxWidth().then(if (isLast) wrapWCatDownMod() else Modifier)
+                    modifier = Modifier.fillMaxWidth().focusSpot("cat_${cat.id}").then(if (isLast) wrapWCatDownMod() else Modifier)
                 ) { focused ->
-                    if (!catColumnFocused) {
-                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.ViewList, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
-                        }
-                    } else {
-                        TvMarqueeText(
-                            text = cat.name,
-                            isFocused = focused,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                        )
-                    }
+                    TvMarqueeText(
+                        text = cat.name,
+                        isFocused = focused,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                    )
                 }
             }
         }
@@ -1117,7 +1131,9 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                             }.take(8)
                         }
 
+                        // The arrow away from the categories leads to the buttons above
                         var cardMod: Modifier = Modifier.fillMaxWidth()
+                            .focusProperties { if (hebrew) left = actionsFocus else right = actionsFocus }
                             .focusSpot("ch_${ch.uniqueKey}", start = ch.uniqueKey == targetFocusKey)
                         if (idx == 0) {
                             cardMod = cardMod
@@ -1155,7 +1171,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(44.dp)
+                                    .height(41.dp)
                                     .padding(horizontal = 6.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1172,14 +1188,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.width(26.dp)
                                     )
-                                    if (ch.logoUrl.isNotBlank()) {
-                                        AsyncImage(
-                                            model = ch.logoUrl,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.size(30.dp).clip(RoundedCornerShape(5.dp)).background(NavyDeep)
-                                        )
-                                    }
+                                    ChannelLogo(ch.logoUrl, 30.dp)
                                     TvMarqueeText(
                                         text = (if (isPreviewing) "▶ " else "") + ch.name,
                                         isFocused = focused,

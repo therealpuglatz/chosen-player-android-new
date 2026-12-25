@@ -1,5 +1,6 @@
 package com.chosenplayer.tv.ui
 
+import android.view.KeyEvent
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -9,10 +10,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import com.chosenplayer.tv.MainSection
 import kotlinx.coroutines.delay
 
 private const val STEP_MS = 60L
+private const val REVEAL_LAST_MS = 180L        // the place from before may be outside the shown part of a list
 private const val WAIT_FOR_LAST_MS = 420L      // the place from before may need a moment to appear
 private const val WAIT_FOR_CONTENT_MS = 2_500L // then a button of the screen is better than nothing
 private const val GIVE_UP_MS = 20_000L
@@ -29,6 +35,26 @@ class ScreenFocus {
     private val last = HashMap<MainSection, String>()
     internal var section = MainSection.HOME
     internal var keyPressed = false
+    private var lastKey = 0
+
+    internal fun onKey(code: Int) {
+        keyPressed = true
+        lastKey = code
+    }
+
+    /**
+     * When the marked item disappears the system may choose the first button of the menu. Nobody asked to go there,
+     * so the mark goes back. Returns whether the menu was really asked for.
+     */
+    internal fun onMenuMarked(): Boolean {
+        if (lastKey == KeyEvent.KEYCODE_DPAD_LEFT || lastKey == KeyEvent.KEYCODE_DPAD_RIGHT) return true
+        again()
+        return false
+    }
+
+    /** Scrolls to the place from before. */
+    internal var reveal: (suspend (String) -> Unit)? = null
+
     internal var requests by mutableIntStateOf(0)
         private set
 
@@ -42,7 +68,12 @@ class ScreenFocus {
         again()
     }
 
+    internal fun startSettingsAt(key: String) { last[MainSection.SETTINGS] = key }
+
     internal fun again() { requests++ }
+
+    /** For arrows that have to lead to a certain place. */
+    fun requester(key: String): FocusRequester? = spots[key]?.requester
 
     internal fun find(waitedMs: Long = GIVE_UP_MS): Spot? {
         val before = last[section]
@@ -56,11 +87,15 @@ class ScreenFocus {
     internal suspend fun place() {
         keyPressed = false
         var waited = 0L
+        var revealed = false
         while (waited < GIVE_UP_MS && !keyPressed) {
             val spot = find(waited)
             if (spot != null) {
                 if (!spot.marked) runCatching { spot.requester.requestFocus() }
                 if (spot.marked) return
+            } else if (!revealed && waited >= REVEAL_LAST_MS) {
+                revealed = true
+                last[section]?.let { reveal?.invoke(it) }
             }
             delay(STEP_MS)
             waited += STEP_MS
@@ -92,6 +127,18 @@ fun Modifier.focusSpot(key: String, start: Boolean = false, fallback: Boolean = 
     }
 }
 
+/** For grids: with another width other items are shown, and the one from before may be outside. [indexOf] gives -1 when it is gone. */
+@Composable
+fun RevealLast(indexOf: (String) -> Int, scrollTo: suspend (Int) -> Unit) {
+    val focus = LocalScreenFocus.current ?: return
+    val currentIndexOf by rememberUpdatedState(indexOf)
+    DisposableEffect(focus) {
+        val reveal: suspend (String) -> Unit = { key -> currentIndexOf(key).let { if (it >= 0) scrollTo(it) } }
+        focus.reveal = reveal
+        onDispose { if (focus.reveal === reveal) focus.reveal = null }
+    }
+}
+
 /** An arrow to the side leads to [target] of this group, and not to whatever happens to be at the same height. */
 @OptIn(ExperimentalComposeUiApi::class)
 fun Modifier.enterFromSideAt(target: () -> FocusRequester?): Modifier = focusProperties {
@@ -99,6 +146,13 @@ fun Modifier.enterFromSideAt(target: () -> FocusRequester?): Modifier = focusPro
         val side = direction == FocusDirection.Left || direction == FocusDirection.Right
         (if (side) target() else null) ?: FocusRequester.Default
     }
+}
+
+/** Up at the first item and down at the last one stay in the list, and do not jump to something beside it. */
+@OptIn(ExperimentalComposeUiApi::class)
+fun Modifier.staysInList(first: Boolean, last: Boolean): Modifier = focusProperties {
+    if (first) up = FocusRequester.Cancel
+    if (last) down = FocusRequester.Cancel
 }
 
 /** Runs when [value] really changes, and not when the screen only comes back. */
@@ -110,5 +164,21 @@ fun OnRealChange(value: String, action: suspend () -> Unit) {
             seen = value
             action()
         }
+    }
+}
+
+/** The arrows go on out of a text field, also with remotes that the field takes for a keyboard. In a text left and right move the cursor. */
+@Composable
+fun Modifier.leaveWithArrows(text: String): Modifier {
+    val focusManager = LocalFocusManager.current
+    return onPreviewKeyEvent { event ->
+        val direction = when (event.nativeKeyEvent.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> FocusDirection.Up
+            KeyEvent.KEYCODE_DPAD_DOWN -> FocusDirection.Down
+            KeyEvent.KEYCODE_DPAD_LEFT -> FocusDirection.Left.takeIf { text.isEmpty() }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> FocusDirection.Right.takeIf { text.isEmpty() }
+            else -> null
+        }
+        direction != null && event.type == KeyEventType.KeyDown && focusManager.moveFocus(direction)
     }
 }

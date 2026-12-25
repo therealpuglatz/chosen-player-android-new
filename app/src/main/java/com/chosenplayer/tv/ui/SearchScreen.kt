@@ -99,7 +99,7 @@ internal fun SearchWorkspace(
                     unfocusedTextColor = TextPrimary,
                     cursorColor = RoyalGold
                 ),
-                modifier = Modifier.weight(1f).focusSpot("field", start = true)
+                modifier = Modifier.weight(1f).leaveWithArrows(state.liveSearchQuery).focusSpot("field", start = true)
             )
 
             if (state.liveSearchQuery.isNotEmpty()) {
