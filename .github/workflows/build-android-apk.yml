@@ -13,8 +13,171 @@ on:
 permissions:
   contents: read
 
+env:
+  # The official Telegram library (github.com/tdlib/td), version 1.8.73. Always built from this exact source.
+  TDLIB_COMMIT: 61f2c63ee8aa0020f00d1d937b3eefb47a466767
+
 jobs:
+  # Telegram gives no ready library for Android. Building it takes about an hour, so the result is kept and used again.
+  telegram-library:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    outputs:
+      key: ${{ steps.name.outputs.key }}
+
+    steps:
+      - name: Check that the Telegram keys exist
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          id=$(printf '%s' "$API_ID" | tr -d '[:space:]')
+          hash=$(printf '%s' "$API_HASH" | tr -d '[:space:]')
+          if [ -z "$id" ] || [ -z "$hash" ]; then
+            echo "::error::Missing repository secrets TELEGRAM_API_ID and TELEGRAM_API_HASH. See README-ANDROID-TV-HE.md."
+            exit 1
+          fi
+          if ! [[ "$id" =~ ^[0-9]+$ ]]; then
+            echo "::error::The secret TELEGRAM_API_ID must be only digits (App api_id at my.telegram.org)."
+            exit 1
+          fi
+          if ! [[ "$hash" =~ ^[0-9a-f]{32}$ ]]; then
+            echo "::error::The secret TELEGRAM_API_HASH must be 32 letters and digits (App api_hash at my.telegram.org)."
+            exit 1
+          fi
+
+      - name: Name the library
+        id: name
+        run: echo "key=telegram-android-$TDLIB_COMMIT-1" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the library from an earlier build
+        id: kept
+        uses: actions/cache/restore@v5
+        with:
+          path: telegram-libs
+          key: ${{ steps.name.outputs.key }}
+
+      - name: Set up JDK 17
+        if: ${{ steps.kept.outputs.cache-hit != 'true' }}
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Build the library from the official source
+        if: ${{ steps.kept.outputs.cache-hit != 'true' }}
+        env:
+          NDK: 23.2.8568313
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gperf php-cli ninja-build
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" "cmake;3.22.1" > /dev/null
+          git init -q "$RUNNER_TEMP/td"
+          cd "$RUNNER_TEMP/td"
+          git fetch -q --depth 1 https://github.com/tdlib/td.git "$TDLIB_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$TDLIB_COMMIT"
+          cd example/android
+          # Only the processors of Android TV devices
+          sed -i 's/^for ABI in arm64-v8a armeabi-v7a x86_64 x86 ; do$/for ABI in arm64-v8a armeabi-v7a ; do/' build-openssl.sh
+          ./build-openssl.sh "$ANDROID_HOME" "$NDK"
+          ./build-tdlib.sh "$ANDROID_HOME" "$NDK" third-party/openssl c++_static JSONJava 24 "arm64-v8a armeabi-v7a"
+          for abi in arm64-v8a armeabi-v7a; do
+            mkdir -p "$GITHUB_WORKSPACE/telegram-libs/$abi"
+            cp "tdlib/libs/$abi/libtdjsonjava.so" "$GITHUB_WORKSPACE/telegram-libs/$abi/"
+          done
+          ls -l "$GITHUB_WORKSPACE"/telegram-libs/*
+
+      - name: Keep the library for the next builds
+        if: ${{ steps.kept.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: telegram-libs
+          key: ${{ steps.name.outputs.key }}
+
+  # The same library for the build machine: checks that the app and the keys really reach Telegram,
+  # up to the QR code and on the test servers of Telegram. Nobody is signed in and no account is touched.
+  telegram-check:
+    needs: telegram-library
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Look for the library from an earlier build
+        id: kept
+        uses: actions/cache/restore@v5
+        with:
+          path: telegram-host
+          key: telegram-host-${{ env.TDLIB_COMMIT }}-1
+
+      - name: Build the library from the official source
+        if: ${{ steps.kept.outputs.cache-hit != 'true' }}
+        env:
+          CC: clang
+          CXX: clang++
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gperf php-cli ninja-build zlib1g-dev libssl-dev
+          git init -q "$RUNNER_TEMP/td"
+          cd "$RUNNER_TEMP/td"
+          git fetch -q --depth 1 https://github.com/tdlib/td.git "$TDLIB_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$TDLIB_COMMIT"
+          cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DTD_ENABLE_JNI=ON -DCMAKE_INSTALL_PREFIX="$PWD/example/java/td"
+          cmake --build build --target install
+          cd example/java
+          cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DTD_JSON_JAVA=ON -DTd_DIR="$PWD/td/lib/cmake/Td" -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/tdjava"
+          cmake --build build --target install
+          mkdir -p "$GITHUB_WORKSPACE/telegram-host"
+          cp "$RUNNER_TEMP/tdjava/bin/libtdjsonjava.so" "$GITHUB_WORKSPACE/telegram-host/"
+
+      - name: Keep the library for the next builds
+        if: ${{ steps.kept.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: telegram-host
+          key: telegram-host-${{ env.TDLIB_COMMIT }}-1
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: 8.9
+
+      - name: Reach Telegram
+        id: reach
+        env:
+          TELEGRAM_TEST_LIBRARY: ${{ github.workspace }}/telegram-host
+          TELEGRAM_TEST_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_TEST_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          set -o pipefail
+          gradle testReleaseUnitTest --tests '*TelegramRealTest' --no-daemon 2>&1 | tee "$RUNNER_TEMP/reach.log"
+
+      - name: Show why Telegram was not reached
+        if: ${{ failure() && steps.reach.outcome == 'failure' }}
+        run: |
+          reason=$(grep -E -A 6 '^e: | FAILED$|What went wrong' "$RUNNER_TEMP/reach.log" | head -n 40 | cut -c 1-300 || true)
+          [ -n "$reason" ] || reason=$(tail -n 40 "$RUNNER_TEMP/reach.log" | cut -c 1-300)
+          reason="${reason//'%'/%25}"; reason="${reason//$'\r'/}"; reason="${reason//$'\n'/%0A}"
+          echo "::error title=Telegram was not reached::$reason"
+
   build-apk:
+    needs: telegram-library
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.apk.outputs.version }}
@@ -62,8 +225,17 @@ jobs:
           reason="${reason//'%'/%25}"; reason="${reason//$'\r'/}"; reason="${reason//$'\n'/%0A}"
           echo "::error title=Tests failed::$reason"
 
+      - name: Take the Telegram library
+        uses: actions/cache/restore@v5
+        with:
+          path: telegram-libs
+          key: ${{ needs.telegram-library.outputs.key }}
+          fail-on-cache-miss: true
+
       - name: Build signed APK
         env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           KEY: ${{ secrets.SIGNING_KEY_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release-key.pfx
@@ -81,6 +253,9 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "$apk"
           signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner
           "$signer" verify --print-certs "$apk"
+          for abi in arm64-v8a armeabi-v7a; do
+            unzip -l "$apk" "lib/$abi/libtdjsonjava.so" > /dev/null || { echo "::error::The Telegram library is missing in the APK ($abi)"; exit 1; }
+          done
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Upload downloadable APK artifact

@@ -33,6 +33,8 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.chosenplayer.tv.model.AppSettings
+import com.chosenplayer.tv.telegram.TelegramError
+import com.chosenplayer.tv.telegram.TelegramLink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.ConnectionPool
@@ -121,6 +123,7 @@ class ChosenExoPlayer(private val context: Context) {
         const val SERVER_REFUSED = "The server refuses to play (458)"
         private const val START_TIMEOUT_MS = 8_000L
         private const val RESTART_TIMEOUT_MS = 15_000L
+        private const val TELEGRAM_START_MS = 40_000L // many files keep their index at the end, and it is brought first
         private const val LIVE_FREEZE_MS = 12_000L
         private const val FILE_FREEZE_MS = 25_000L
         private const val LAST_PROFILE = 5
@@ -300,7 +303,33 @@ class ChosenExoPlayer(private val context: Context) {
         }
     }
 
-    private val dataSourceFactory = DefaultDataSource.Factory(context, dynamicHttpFactory)
+    /** Reads the videos of Telegram. Set by the app when it has a connection to it. */
+    @Volatile var telegramSource: (() -> DataSource)? = null
+
+    private inner class AnySource : DataSource {
+        private val listeners = ArrayList<TransferListener>()
+        private var source: DataSource? = null
+
+        override fun addTransferListener(transferListener: TransferListener) { listeners.add(transferListener) }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val telegram = if (dataSpec.uri.scheme == TelegramLink.SCHEME) telegramSource else null
+            val opened = telegram?.invoke() ?: DefaultDataSource(context, dynamicHttpFactory.createDataSource())
+            listeners.forEach { opened.addTransferListener(it) }
+            source = opened
+            return opened.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = source!!.read(buffer, offset, length)
+        override fun getUri(): Uri? = source?.uri
+        override fun getResponseHeaders(): Map<String, List<String>> = source?.responseHeaders ?: emptyMap()
+        override fun close() {
+            source?.close()
+            source = null
+        }
+    }
+
+    private val dataSourceFactory = DataSource.Factory { AnySource() }
 
     private val extractorsFactory = DefaultExtractorsFactory()
         .setConstantBitrateSeekingEnabled(true)
@@ -377,10 +406,14 @@ class ChosenExoPlayer(private val context: Context) {
     private val stallWatchdog = Runnable { onStallTimeout() }
 
     private val isHttp: Boolean get() = currentUrl.startsWith("http", ignoreCase = true)
+    private val isTelegram: Boolean get() = currentUrl.startsWith("${TelegramLink.SCHEME}://")
+
+    /** Can stop in the middle and be opened again. */
+    private val isNetwork: Boolean get() = isHttp || isTelegram
 
     private fun armStallWatchdog(timeoutMs: Long) {
         mainHandler.removeCallbacks(stallWatchdog)
-        if (!isHttp) return
+        if (!isNetwork) return
         bufferedAtStallCheckMs = exoPlayer.bufferedPosition
         mainHandler.postDelayed(stallWatchdog, timeoutMs)
     }
@@ -390,14 +423,14 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     private fun onStallTimeout() {
-        if (!isHttp || exoPlayer.playbackState != Player.STATE_BUFFERING) return
+        if (!isNetwork || exoPlayer.playbackState != Player.STATE_BUFFERING) return
         if (hasPicture) {
             // Paused, or slow but still receiving: keep waiting
             if (!exoPlayer.playWhenReady || exoPlayer.bufferedPosition > bufferedAtStallCheckMs) {
                 armStallWatchdog(freezeTimeoutMs())
                 return
             }
-        } else if (!hasPlayed && (tryNextFallbackProfile(408) || askForFreshLink(408))) {
+        } else if (!hasPlayed && ((isHttp && tryNextFallbackProfile(408)) || askForFreshLink(408))) {
             return
         }
         if (!askForReconnect()) {
@@ -422,7 +455,7 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     private fun askForReconnect(refused: Boolean = false): Boolean {
-        if (!isHttp) return false
+        if (!isNetwork) return false
         cancelStallWatchdog()
         // Close the dead connection now: many servers allow only one at a time
         exoPlayer.stop()
@@ -527,7 +560,8 @@ class ChosenExoPlayer(private val context: Context) {
     private fun errorDetail(error: PlaybackException): String = when (val code = httpCodeOf(error.cause)) {
         401, 403 -> "The server refuses to play this ($code)"
         404, 410 -> "The server does not have this file ($code)"
-        else -> listOfNotNull(error.errorCodeName, error.cause?.message?.take(120)).joinToString(": ")
+        else -> generateSequence<Throwable>(error) { it.cause }.take(6).firstNotNullOfOrNull { (it as? TelegramError)?.text }
+            ?: listOfNotNull(error.errorCodeName, error.cause?.message?.take(120)).joinToString(": ")
     }
 
     private fun isConnectionProblem(error: PlaybackException, httpCode: Int?): Boolean =
@@ -703,7 +737,7 @@ class ChosenExoPlayer(private val context: Context) {
         waitingForApp = false
         val cleanUrl = url.trim()
         val lower = cleanUrl.lowercase()
-        if (!(lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("rtsp://") || lower.startsWith("file://"))) {
+        if (!(lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("rtsp://") || lower.startsWith("file://") || lower.startsWith("${TelegramLink.SCHEME}://"))) {
             showError("Invalid stream URL returned by server")
             return
         }
@@ -762,7 +796,7 @@ class ChosenExoPlayer(private val context: Context) {
         exoPlayer.setMediaItem(itemBuilder.build(), currentStartPosMs)
         exoPlayer.prepare()
         _state.value = _state.value.copy(isBuffering = true, errorMessage = null)
-        armStallWatchdog(if (hasPlayed) RESTART_TIMEOUT_MS else START_TIMEOUT_MS)
+        armStallWatchdog(if (isTelegram) TELEGRAM_START_MS else if (hasPlayed) RESTART_TIMEOUT_MS else START_TIMEOUT_MS)
     }
 
     fun attachExternalSubtitle(file: File, language: String = "he") {

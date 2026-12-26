@@ -68,6 +68,12 @@ class ScreenFocus {
         again()
     }
 
+    /** The screen shows something else by purpose, and the place from before is not in it: begins like a new screen. */
+    fun startOver() {
+        last.remove(section)
+        again()
+    }
+
     internal val lastKeyHere: String? get() = last[section]
 
     internal fun startSettingsAt(key: String) { last[MainSection.SETTINGS] = key }

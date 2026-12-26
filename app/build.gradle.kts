@@ -24,6 +24,11 @@ val releaseKeyPassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "password")
 val updateRepository = System.getenv("GITHUB_REPOSITORY")?.takeIf { Regex("[\\w.-]+/[\\w.-]+").matches(it) }
     ?: "therealpuglatz/chosen-player-android-new"
 
+// The name of the app at Telegram, from my.telegram.org. Without it, or without the library that GitHub Actions builds,
+// the app works as usual and only the Telegram screen is missing.
+val telegramApiId = System.getenv("TELEGRAM_API_ID").orEmpty().trim().toIntOrNull() ?: 0
+val telegramApiHash = System.getenv("TELEGRAM_API_HASH").orEmpty().trim().takeIf { Regex("[0-9a-f]{32}").matches(it) }.orEmpty()
+
 android {
     namespace = "com.chosenplayer.tv"
     compileSdk = 35
@@ -33,9 +38,11 @@ android {
         minSdk = 24
         targetSdk = 35
         // Raise both numbers for every published version
-        versionCode = 332
-        versionName = "2.24"
+        versionCode = 333
+        versionName = "2.25"
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
+        buildConfigField("int", "TELEGRAM_API_ID", "$telegramApiId")
+        buildConfigField("String", "TELEGRAM_API_HASH", "\"$telegramApiHash\"")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -93,6 +100,8 @@ android {
                     "--add-opens=java.base/java.nio=ALL-UNNAMED",
                     "--add-exports=java.base/java.nio=ALL-UNNAMED"
                 )
+                // Only in the check that uses the real Telegram library
+                System.getenv("TELEGRAM_TEST_LIBRARY")?.let { folder -> it.systemProperty("java.library.path", folder) }
             }
         }
     }
@@ -102,7 +111,14 @@ android {
         buildConfig = true
     }
 
+    // Built by GitHub Actions, and not kept in the project
+    sourceSets {
+        getByName("main").jniLibs.srcDir(rootProject.file("telegram-libs"))
+    }
+
     packaging {
+        // The library of Telegram is large: packed, the download is less than half
+        jniLibs.useLegacyPackaging = true
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }

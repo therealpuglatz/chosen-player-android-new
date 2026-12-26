@@ -106,6 +106,7 @@ internal fun AppViewModel.restoreBlocker(): String? = when {
 internal fun AppViewModel.applyRestoredBackup(bundle: BackupBundle): Boolean {
     stopPlayback()
     providers.clear()
+    addTelegramProvider()
     // Shown servers must match the saved ones, also when lastServerId points to a server that is gone
     val activeId = bundle.settings.lastServerId.takeIf { id -> bundle.servers.any { it.id == id } }
         ?: bundle.servers.firstOrNull()?.id

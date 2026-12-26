@@ -16,6 +16,7 @@ import com.chosenplayer.tv.player.ReconnectPolicy
 import com.chosenplayer.tv.recording.RecordingCenter
 import com.chosenplayer.tv.sources.*
 import com.chosenplayer.tv.storage.AppStorage
+import com.chosenplayer.tv.telegram.TelegramPager
 import com.chosenplayer.tv.ui.theme.applyAppThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +36,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val player = ChosenExoPlayer(app)
     internal val recordings = ChosenApp.recordings(app)
     val recorder = recordings.recorder
+    val telegram = ChosenApp.telegram(app)
+    internal var telegramPager: TelegramPager? = null
+    internal var telegramJob: Job? = null
+    internal var telegramAdJob: Job? = null
 
     internal val loadedSeriesCache = HashMap<String, LinkedHashMap<String, SeriesItem>>()
     internal val loadedVodCache = HashMap<String, LinkedHashMap<String, VodItem>>()
@@ -162,6 +167,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             autoConnectingOnStartup = startupServerId != null
         )
 
+        watchTelegram()
+
         if (startupServerId != null) {
             // Right after the TV turns on the network is often not ready yet
             connectServer(startupServerId, autoOpenLastChannel = true, retries = 3)
@@ -230,6 +237,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         when {
             st.showSplash -> dismissSplash()
             st.isFullscreen -> setFullscreen(false)
+            st.section == MainSection.TELEGRAM && st.telegramPage != null -> closeTelegramPage()
             st.section != MainSection.HOME -> setSection(MainSection.HOME)
             else -> requestExitDialog()
         }
@@ -286,8 +294,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal fun applySectionSwitch(sec: MainSection) {
         if (sec != MainSection.LIVE_TV && !_ui.value.isFullscreen && _ui.value.previewingChannelKey != null) stopPlayback()
         if (sec != MainSection.RADIO && _ui.value.playingRadioStation != null) stopPlayback()
+        if (sec != MainSection.TELEGRAM) onTelegramLeft()
         _ui.value = _ui.value.copy(section = sec)
         when (sec) {
+            MainSection.TELEGRAM -> onTelegramOpened()
             MainSection.ARCHIVE -> resolveConnectedServerId()?.let { readPast(it, searching = false) }
             MainSection.LIVE_SPORTS -> refreshSportsGuide()
             // Loading shows the catalog, but the watch list that was open stays open
@@ -438,6 +448,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         backup.release()
+        telegram?.onSignedOut = null
         runCatching {
             player.pollProgress(force = true)
             saveActiveVodProgressIfNeeded()

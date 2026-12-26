@@ -7,6 +7,8 @@ import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.player.ChosenExoPlayer
 import com.chosenplayer.tv.player.NowPlaying
 import com.chosenplayer.tv.sources.*
+import com.chosenplayer.tv.telegram.TelegramLink
+import com.chosenplayer.tv.telegram.TelegramVideo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -33,12 +35,14 @@ internal fun AppViewModel.startPlaying(target: NowPlaying, startPositionMs: Long
     val liveKey = (target as? NowPlaying.Live)?.channel?.uniqueKey ?: ""
     player.prepareLoading(target.title, target.subtitle, target.isLive, liveKey, startPositionMs)
     _ui.value = _ui.value.copy(nowPlaying = target)
+    telegram?.streams?.release(except = (target as? NowPlaying.Movie)?.let { TelegramLink.parse(it.item.streamUrl) })
     openStream(target, switchDelayMs)
 }
 
 internal fun AppViewModel.stopPlayback() {
     playbackJob?.cancel()
     player.stop()
+    telegram?.streams?.release()
     reopenOnReturn = false
     resumeOnReturn = false
     _ui.value = _ui.value.copy(nowPlaying = null, previewingChannelKey = null, playingRadioStation = null)
@@ -151,6 +155,7 @@ fun AppViewModel.retryPlayback() {
 
 fun AppViewModel.onAppHidden() {
     appVisible = false
+    telegram?.setVisible(false)
     player.pollProgress(force = true)
     saveActiveVodProgressIfNeeded()
     lockNow()
@@ -172,6 +177,7 @@ fun AppViewModel.onAppHidden() {
 fun AppViewModel.onAppVisible() {
     if (appVisible) return
     appVisible = true
+    telegram?.setVisible(true)
     val target = _ui.value.nowPlaying ?: return
     if (needsPin(target)) {
         // Somebody else may be holding the remote now
@@ -201,6 +207,8 @@ fun AppViewModel.onAppVisible() {
 
 // ==================== SUBTITLES (EXACT SEASON & EPISODE AWARE!) ====================
 
+private val EPISODE_MARK = Regex("(?i)S(\\d{1,2})\\s*E(\\d{1,3})")
+
 fun AppViewModel.openSubtitlesSearch(season: Int? = null, episode: Int? = null) {
     val st = _ui.value
 
@@ -212,7 +220,7 @@ fun AppViewModel.openSubtitlesSearch(season: Int? = null, episode: Int? = null) 
             targetSeason = ep.seasonNumber
             targetEpisode = ep.episodeNumber
         } else {
-            val m = Regex("(?i)S(\\d{1,2})\\s*E(\\d{1,3})").find(player.state.value.title)
+            val m = EPISODE_MARK.find(player.state.value.title)
             if (m != null) {
                 targetSeason = m.groupValues[1].toIntOrNull()
                 targetEpisode = m.groupValues[2].toIntOrNull()
@@ -225,9 +233,12 @@ fun AppViewModel.openSubtitlesSearch(season: Int? = null, episode: Int? = null) 
     val targetKey: String
     val rawTitle: String
     if (isSeriesSearch) {
-        val ser = (st.nowPlaying as? NowPlaying.Episode)?.series ?: st.selectedSeries
+        // An episode that came as a single video has no series, only a name with S01E02 in it
+        val single = (st.nowPlaying as? NowPlaying.Movie)?.item
+        val ser = if (single != null) null else (st.nowPlaying as? NowPlaying.Episode)?.series ?: st.selectedSeries
         targetKey = ser?.uniqueKey ?: ""
-        rawTitle = ser?.originalName?.ifBlank { ser.name }
+        rawTitle = single?.let { it.originalName.ifBlank { it.name }.split(EPISODE_MARK).first().trim() }
+            ?: ser?.originalName?.ifBlank { ser.name }
             ?: player.state.value.title.substringBefore(" · S").trim()
     } else {
         val mov = (st.nowPlaying as? NowPlaying.Movie)?.item ?: st.selectedVod
@@ -321,6 +332,10 @@ fun AppViewModel.openCurrentInExternalPlayer() {
         _ui.value = _ui.value.copy(statusBanner = tr("Nothing is playing now"))
         return
     }
+    if (TelegramLink.parse(url) != null) {
+        showBanner("Videos from Telegram play only in this app")
+        return
+    }
     val title = player.state.value.title.ifBlank { "Chosen Player" }
     stopPlayback()
     _ui.value = _ui.value.copy(isFullscreen = false)
@@ -347,6 +362,10 @@ fun AppViewModel.openChannelInExternalPlayer(channel: ChannelItem) {
 
 fun AppViewModel.openVodInExternalPlayer(item: VodItem) {
     val prov = providers[item.serverId] ?: return
+    if (item.serverId == TelegramVideo.SERVER_ID) {
+        showBanner("Videos from Telegram play only in this app")
+        return
+    }
     if (askPin(isVodLocked()) { openVodInExternalPlayer(item) }) return
     _ui.value = _ui.value.copy(vodDetailsItem = null, statusBanner = "${tr("Opening in another player...")} ${item.name}")
     viewModelScope.launch {

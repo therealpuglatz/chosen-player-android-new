@@ -3,6 +3,8 @@ package com.chosenplayer.tv
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.player.NowPlaying
+import com.chosenplayer.tv.telegram.TelegramAd
+import com.chosenplayer.tv.telegram.TelegramVideo
 
 enum class MainSection {
     HOME,
@@ -14,6 +16,7 @@ enum class MainSection {
     VOD,
     SERIES,
     RADIO,
+    TELEGRAM,
     FAVORITES,
     HISTORY,
     RECORDINGS,
@@ -49,6 +52,18 @@ data class WatchMenu(
         const val LOOKING_FOR_NEXT = "Looking for the next episode..."
     }
 }
+
+/** The videos of one chat of Telegram that is open on the screen. [chatId] is 0 for all the chats together. */
+data class TelegramPage(
+    val chatId: Long,
+    val title: String,
+    val query: String = "",
+    val videos: List<TelegramVideo> = emptyList(),
+    val loading: Boolean = true,
+    val hasMore: Boolean = false,
+    val error: String = "", // a key of Loc
+    val ad: TelegramAd? = null
+)
 
 data class AppUiState(
     val showSplash: Boolean = true,
@@ -119,6 +134,9 @@ data class AppUiState(
     val selectedRadioCategoryId: String = "*",
     val radioSearchQuery: String = "",
     val playingRadioStation: ChannelItem? = null,
+    // Telegram
+    val hasTelegram: Boolean = false,
+    val telegramPage: TelegramPage? = null,
     // Live Sports
     val sportsRows: List<SportsGuideRow> = emptyList(),
     val sportsLoading: Boolean = false,

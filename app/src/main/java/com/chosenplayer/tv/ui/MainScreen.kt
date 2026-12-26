@@ -149,6 +149,7 @@ fun ChosenPlayerAppRoot(
                             MainSection.VOD -> VodWorkspace(vm = vm, state = state)
                             MainSection.SERIES -> SeriesWorkspace(vm = vm, state = state)
                             MainSection.RADIO -> RadioWorkspace(vm = vm, state = state)
+                            MainSection.TELEGRAM -> TelegramWorkspace(vm = vm, state = state)
                             MainSection.FAVORITES -> FavoritesWorkspace(vm = vm, state = state)
                             MainSection.HISTORY -> HistoryWorkspace(vm = vm, state = state)
                             MainSection.RECORDINGS -> RecordingsWorkspace(vm = vm, recState = recState, files = recFiles, lang = lang)

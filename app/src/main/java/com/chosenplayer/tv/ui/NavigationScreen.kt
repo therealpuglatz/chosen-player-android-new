@@ -184,6 +184,7 @@ internal fun NavigationSidebar(
         item(MainSection.VOD, "VOD", Icons.Default.Movie, null)
         item(MainSection.SERIES, "Series", Icons.Default.Tv, null)
         item(MainSection.RADIO, "Radio", Icons.Default.Radio, count(radioCount))
+        if (state.hasTelegram) item(MainSection.TELEGRAM, "Telegram", Icons.Default.Forum, null)
         item(LIBRARY, "My Library", Icons.Default.VideoLibrary, if (isRecording) "REC" else null)
 
         Spacer(modifier = Modifier.height(3.dp))

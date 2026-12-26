@@ -31,6 +31,9 @@ abstract class PlaceBase : PlaybackBase() {
 }
 
 class PlaceEveryScreenTest : PlaceBase() {
+    init { ChosenApp.telegramForTests = FakeTelegram() } // with the entry of Telegram, like the real app
+    @org.junit.After fun noTelegram() { ChosenApp.telegramForTests = null }
+
     @Test fun everyScreenOpensWithSomethingMarked() {
         run(300)
         vm._ui.value = vm.ui.value.let { s -> s.copy(favorites = setOf(ch(1).uniqueKey), recentChannelKeys = listOf(ch(2).uniqueKey), sportsOnlyWithEpg = false, vodItems = movies(3),
@@ -116,6 +119,9 @@ class PlaceGuideTest : PlaceBase() {
 }
 
 class PlaceMenuTest : PlaceBase() {
+    init { ChosenApp.telegramForTests = FakeTelegram() } // with the entry of Telegram, like the real app
+    @org.junit.After fun noTelegram() { ChosenApp.telegramForTests = null }
+
     @Test fun menuFitsAndSettingsHavePages() {
         open(MainSection.SETTINGS); val page = marked().inContent("page")
         press(right); val last = marked()!!; assertTrue("settings are the last entry and are seen: $last", last.right > 1792 && last.bottom <= 1080)

@@ -17,7 +17,7 @@ internal fun AppViewModel.isLockOn(): Boolean = _ui.value.appSettings.parentalPi
 internal fun AppViewModel.isVodLocked(): Boolean = isLockOn() && _ui.value.appSettings.parentalLockVod
 
 internal fun AppViewModel.isSectionLocked(sec: MainSection): Boolean = when (sec) {
-    MainSection.VOD, MainSection.SERIES -> isVodLocked()
+    MainSection.VOD, MainSection.SERIES, MainSection.TELEGRAM -> isVodLocked()
     MainSection.SETTINGS -> isLockOn() && _ui.value.appSettings.parentalLockSettings
     else -> false
 }

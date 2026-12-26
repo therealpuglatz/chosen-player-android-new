@@ -4,6 +4,8 @@
 build/
 local.properties
 *.apk
+telegram-libs/
+telegram-host/
 *.aab
 
 # Signing key - must never be uploaded
