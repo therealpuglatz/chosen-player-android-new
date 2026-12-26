@@ -3,7 +3,10 @@ package com.chosenplayer.tv.media
 import com.chosenplayer.tv.model.SubtitleItem
 import com.chosenplayer.tv.sources.SharedHttp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,9 +16,22 @@ import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
-class SubtitleService(private val filesDir: File) {
+/** Where subtitles are looked for. The last two answer in the format of Stremio addons and need no account. */
+data class SubtitleSites(
+    val wizdom: String = "https://wizdom.xyz",
+    val wizdomLists: String = "https://json.wizdom.xyz",
+    val ktuvit: String = "https://4b139a4b7f94-ktuvit-stremio.baby-beamup.club",
+    /** Goes over SubDL, OpenSubtitles, YIFY, Podnapisi, Addic7ed and others at once. */
+    val subSense: String = "https://subsense.nepiraw.com",
+    val openSubtitles: List<String> = listOf("https://opensubtitles-v3.strem.io", "https://opensubtitles.strem.io")
+)
+
+class SubtitleService(private val filesDir: File, private val sites: SubtitleSites = SubtitleSites()) {
+    // A site that does not answer must not hold the others
+    private val http = SharedHttp.client.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
     private val subsDir = File(filesDir, "subtitles").apply { mkdirs() }
     private val seTagRegex = Regex("""(?i)(?:S(\d{1,2})\s*[._\- ]?\s*E(\d{1,3})|\b(\d{1,2})x(\d{1,3})\b)""")
 
@@ -34,7 +50,7 @@ class SubtitleService(private val filesDir: File) {
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
                 .header("Accept", "application/json, text/plain, */*")
                 .build()
-            SharedHttp.client.newCall(req).execute().use { resp ->
+            http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) "" else (resp.body?.string() ?: "")
             }
         } catch (_: Exception) {
@@ -70,7 +86,8 @@ class SubtitleService(private val filesDir: File) {
         imdbId: String,
         queryTitle: String = "",
         season: Int? = null,
-        episode: Int? = null
+        episode: Int? = null,
+        onFound: suspend (List<SubtitleItem>) -> Unit = {}
     ): List<SubtitleItem> = withContext(Dispatchers.IO) {
         val isSeries = season != null && episode != null && season > 0 && episode > 0
         val targetSeason = season ?: 0
@@ -79,7 +96,7 @@ class SubtitleService(private val filesDir: File) {
 
         if (resolvedImdb.isEmpty() && queryTitle.trim().length >= 2) {
             val qEnc = URLEncoder.encode(queryTitle.trim(), "UTF-8")
-            val acRaw = getStringSafe("https://wizdom.xyz/api/search?action=autocomplete&search=$qEnc").trim()
+            val acRaw = getStringSafe("${sites.wizdom}/api/search?action=autocomplete&search=$qEnc").trim()
             if (acRaw.startsWith("[")) {
                 runCatching {
                     val arr = JSONArray(acRaw)
@@ -94,22 +111,44 @@ class SubtitleService(private val filesDir: File) {
 
         if (resolvedImdb.isEmpty()) return@withContext emptyList()
 
-        val wizdomResults = searchWizdom(resolvedImdb, isSeries, targetSeason, targetEpisode)
-        val osResults = ArrayList<SubtitleItem>()
-        osResults.addAll(searchOpenSubtitles("https://opensubtitles-v3.strem.io", "OpenSubtitles v3", resolvedImdb, isSeries, targetSeason, targetEpisode))
-        if (osResults.isEmpty()) {
-            osResults.addAll(searchOpenSubtitles("https://opensubtitles.strem.io", "OpenSubtitles", resolvedImdb, isSeries, targetSeason, targetEpisode))
-        }
+        val imdb = resolvedImdb
+        val path = if (isSeries) "subtitles/series/$imdb:$targetSeason:$targetEpisode.json" else "subtitles/movie/$imdb.json"
+        val epTag = if (isSeries) "S%02dE%02d".format(Locale.US, targetSeason, targetEpisode) else ""
+        coroutineScope {
+            // The order here is the order on the screen
+            val searches = listOf<() -> List<SubtitleItem>>(
+                { searchWizdom(imdb, isSeries, targetSeason, targetEpisode) },
+                { searchAddon("${sites.ktuvit}/$path", "Ktuvit", epTag) },
+                { searchAddon("${sites.subSense}/$SUBSENSE_LANGUAGES/$path", "SubSense", epTag) },
+                { sites.openSubtitles.firstNotNullOfOrNull { site -> searchAddon("$site/$path", "OpenSubtitles", epTag).ifEmpty { null } }.orEmpty() }
+            ).map { ask -> async { runCatching(ask).getOrDefault(emptyList()) } }
 
-        val merged = ArrayList<SubtitleItem>(wizdomResults.size + osResults.size)
+            val found = arrayOfNulls<List<SubtitleItem>>(searches.size)
+            suspend fun show(i: Int, list: List<SubtitleItem>) {
+                found[i] = list
+                if (list.isNotEmpty()) onFound(arrange(found.map { it.orEmpty() }))
+            }
+            withTimeoutOrNull(WAIT_FOR_FIRST_MS) { searches[0].await() }?.let { show(0, it) }
+            for (i in searches.indices) if (found[i] == null) {
+                if (i == 0 && !searches[0].isCompleted) continue
+                show(i, searches[i].await())
+            }
+            if (found[0] == null) show(0, searches[0].await())
+            arrange(found.map { it.orEmpty() })
+        }
+    }
+
+    /** Hebrew first, then English, then the rest. Inside a language the order of the sites is kept, and what a machine translated is last. */
+    private fun arrange(bySite: List<List<SubtitleItem>>): List<SubtitleItem> {
         val seen = HashSet<String>()
-        for (item in wizdomResults) {
-            if (seen.add(item.downloadUrl)) merged.add(item)
+        val all = bySite.flatten().filter { item ->
+            // The same file of OpenSubtitles is told by two sites
+            val same = if (item.source == "OpenSubtitles") "${item.language}|${item.title.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }}" else item.downloadUrl
+            seen.add(same) && seen.add(item.id)
         }
-        for (item in osResults) {
-            if (seen.add(item.downloadUrl)) merged.add(item)
-        }
-        merged
+        val byLanguage = all.sortedBy { it.isMachine }.groupBy { it.language }
+        return byLanguage["he"].orEmpty().take(80) + byLanguage["en"].orEmpty().take(30) +
+            (byLanguage - "he" - "en").toSortedMap().values.flatMap { it.take(3) }
     }
 
     private fun searchWizdom(imdbId: String, isSeries: Boolean, season: Int, episode: Int): List<SubtitleItem> {
@@ -118,11 +157,11 @@ class SubtitleService(private val filesDir: File) {
         val urls = ArrayList<String>()
         if (isSeries) {
             // For series, prefer json.wizdom.xyz (cleanly keyed by [season][episode]) AND by_id with season/episode
-            urls.add("https://json.wizdom.xyz/$imdbEnc.json")
-            urls.add("https://wizdom.xyz/api/search?action=by_id&imdb=$imdbEnc&season=$season&episode=$episode")
+            urls.add("${sites.wizdomLists}/$imdbEnc.json")
+            urls.add("${sites.wizdom}/api/search?action=by_id&imdb=$imdbEnc&season=$season&episode=$episode")
         } else {
-            urls.add("https://wizdom.xyz/api/search?action=by_id&imdb=$imdbEnc")
-            urls.add("https://json.wizdom.xyz/$imdbEnc.json")
+            urls.add("${sites.wizdom}/api/search?action=by_id&imdb=$imdbEnc")
+            urls.add("${sites.wizdomLists}/$imdbEnc.json")
         }
 
         for (url in urls) {
@@ -153,8 +192,8 @@ class SubtitleService(private val filesDir: File) {
                         id = "wiz_$subId",
                         title = label,
                         language = "he",
-                        source = "Wizdom (IL)",
-                        downloadUrl = "https://wizdom.xyz/api/files/sub/${URLEncoder.encode(subId, "UTF-8")}",
+                        source = "Wizdom",
+                        downloadUrl = "${sites.wizdom}/api/files/sub/${URLEncoder.encode(subId, "UTF-8")}",
                         isZip = true
                     )
                 )
@@ -218,46 +257,43 @@ class SubtitleService(private val filesDir: File) {
         return rows
     }
 
-    private fun searchOpenSubtitles(
-        baseUrl: String,
-        sourceLabel: String,
-        imdbId: String,
-        isSeries: Boolean,
-        season: Int,
-        episode: Int
-    ): List<SubtitleItem> {
-        val path = if (isSeries) "subtitles/series/$imdbId:$season:$episode.json" else "subtitles/movie/$imdbId.json"
-        val body = getStringSafe("$baseUrl/$path").trim()
+    /** The answer of a Stremio addon: `{"subtitles":[{"id","url","lang", and sometimes the name of the file}]}`. */
+    private fun searchAddon(url: String, site: String, epTag: String): List<SubtitleItem> {
+        val body = getStringSafe(url).trim()
         if (!body.startsWith("{")) return emptyList()
-        val arr = runCatching { JSONObject(body).optJSONArray("subtitles") }.getOrNull() ?: return emptyList()
-        val langPriority = mapOf("he" to 0, "heb" to 0, "en" to 1, "eng" to 1)
-        val temp = ArrayList<SubtitleItem>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val rawLang = o.optString("lang", "").trim()
-            val dl = o.optString("url", "").trim()
-            val id = o.optString("id", "os_$i")
-            if (dl.startsWith("http")) {
-                val normLang = when {
-                    rawLang.startsWith("heb", true) || rawLang.equals("he", true) -> "he"
-                    rawLang.startsWith("eng", true) || rawLang.equals("en", true) -> "en"
-                    else -> rawLang.lowercase(Locale.ROOT)
-                }
-                val epTag = if (isSeries) "S%02dE%02d · ".format(season, episode) else ""
-                temp.add(
-                    SubtitleItem(
-                        id = "os_${sourceLabel}_$id",
-                        title = "${epTag}$sourceLabel (${normLang.uppercase(Locale.ROOT)}) #$id",
-                        language = normLang,
-                        source = sourceLabel,
-                        downloadUrl = dl,
-                        isZip = false
-                    )
-                )
-            }
+        val rows = runCatching { JSONObject(body).optJSONArray("subtitles") }.getOrNull() ?: return emptyList()
+        return (0 until rows.length()).mapNotNull { i ->
+            val row = rows.optJSONObject(i) ?: return@mapNotNull null
+            val link = row.optString("url").trim().replace(" ", "%20")
+            val language = languageCode(row.optString("lang"))
+            if (!link.startsWith("http") || language.isEmpty()) return@mapNotNull null
+            val id = row.optString("id").ifBlank { "$i" }
+            val origin = row.optString("source").lowercase(Locale.ROOT)
+            // These are listed as Hebrew but are not
+            if (origin == "gestdown" && language == "he") return@mapNotNull null
+            val name = listOf(row.optString("subtitleFileName"), row.optString("fileName"), row.optString("movieReleaseName"), row.optString("releaseName"), id)
+                .first { it.isNotBlank() }
+                .removePrefix("[KTUVIT]").replace(Regex("(?i)\\.(srt|vtt|ass|ssa|sub)$"), "").replace(Regex("\\s+"), " ").trim()
+            SubtitleItem(
+                id = "$site $id",
+                title = if (epTag.isEmpty() || seTagRegex.containsMatchIn(name)) name else "$epTag · $name",
+                language = language,
+                source = ORIGINS[origin] ?: site,
+                downloadUrl = link,
+                isMachine = origin == "ai" || (origin == "subtitlecat" && language != "en")
+            )
         }
-        temp.sortBy { langPriority[it.language] ?: 5 }
-        return temp.take(25)
+    }
+
+    /** "heb" and "he" are the same language, and the sites use both ways. */
+    private fun languageCode(raw: String): String {
+        val code = raw.trim().lowercase(Locale.ROOT)
+        return when {
+            code == "iw" || code.startsWith("he") -> "he"
+            code == "pob" || code == "pt-br" -> "pt-BR"
+            code.length == 3 -> TWO_LETTERS[code] ?: code
+            else -> code
+        }
     }
 
     suspend fun downloadToUtf8Srt(item: SubtitleItem): File = withContext(Dispatchers.IO) {
@@ -265,18 +301,21 @@ class SubtitleService(private val filesDir: File) {
             .url(item.downloadUrl)
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
             .build()
-        val rawBytes = SharedHttp.client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("Subtitle HTTP ${resp.code}")
-            resp.body?.bytes() ?: throw IllegalStateException("Empty subtitle response")
+        val rawBytes = http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException(BAD_FILE)
+            resp.body?.bytes() ?: throw IllegalStateException(BAD_FILE)
         }
 
         val srtBytes = if (rawBytes.size >= 2 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte()) {
-            extractFirstSrtFromZip(rawBytes) ?: throw IllegalStateException("No .srt file inside ZIP")
+            extractFirstSrtFromZip(rawBytes) ?: throw IllegalStateException(BAD_FILE)
         } else {
             rawBytes
         }
 
-        val decoded = decodeSubtitleSmart(srtBytes)
+        val decoded = asSrt(decodeSubtitleSmart(srtBytes, item.language))
+        // Some sites answer with a page or a note instead of the file, and some files are not in the language they are listed in
+        if (!decoded.contains("-->")) throw IllegalStateException(BAD_FILE)
+        if (item.language == "he" && decoded.none { it in 'א'..'ת' }) throw IllegalStateException(BAD_FILE)
         val outFile = File(subsDir, "active_${System.currentTimeMillis()}.srt")
         subsDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(5)?.forEach { it.delete() }
         outFile.writeText(decoded, Charsets.UTF_8)
@@ -296,16 +335,58 @@ class SubtitleService(private val filesDir: File) {
         return null
     }
 
-    private fun decodeSubtitleSmart(bytes: ByteArray): String {
-        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
-            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
-        }
+    private fun decodeSubtitleSmart(bytes: ByteArray, language: String): String {
+        fun starts(vararg b: Int) = bytes.size >= b.size && b.indices.all { bytes[it] == b[it].toByte() }
+        if (starts(0xEF, 0xBB, 0xBF)) return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        if (starts(0xFF, 0xFE) || starts(0xFE, 0xFF)) return String(bytes, Charsets.UTF_16)
         val utf8 = String(bytes, Charsets.UTF_8)
         if (!utf8.contains('\uFFFD')) return utf8
-        return try {
-            String(bytes, Charset.forName("windows-1255"))
-        } catch (_: Exception) {
-            utf8
+        val page = when (language) {
+            "he" -> "windows-1255"
+            "ar", "fa", "ur" -> "windows-1256"
+            "ru", "uk", "bg", "sr", "mk", "be" -> "windows-1251"
+            "el" -> "windows-1253"
+            "tr" -> "windows-1254"
+            "pl", "cs", "sk", "hu", "ro", "hr", "sl", "bs", "sq" -> "windows-1250"
+            else -> "windows-1252"
+        }
+        return runCatching { String(bytes, Charset.forName(page)) }.getOrDefault(utf8)
+    }
+
+    /** The player is told that the file is SRT, so the web format is rewritten. */
+    private fun asSrt(text: String): String {
+        if (!text.trimStart().startsWith("WEBVTT")) return text
+        val out = StringBuilder(text.length + 1024)
+        var n = 0
+        for (block in text.replace("\r\n", "\n").split(Regex("\n{2,}"))) {
+            val lines = block.lines()
+            val at = lines.indexOfFirst { "-->" in it }
+            if (at < 0) continue
+            val times = VTT_TIME.findAll(lines[at]).take(2).map { it.value }.toList()
+            if (times.size < 2) continue
+            val (from, to) = times.map { t -> (if (t.count { it == ':' } == 1) "00:$t" else t).replace('.', ',') }
+            out.append(++n).append('\n').append(from).append(" --> ").append(to).append('\n')
+            lines.drop(at + 1).forEach { out.append(it).append('\n') }
+            out.append('\n')
+        }
+        return out.toString()
+    }
+
+    private companion object {
+        const val WAIT_FOR_FIRST_MS = 6_000L
+        const val BAD_FILE = "The site did not give this file. Choose another one"
+        /** `{"languages":["he","en"],"maxSubtitles":30}`, 30 for each language. */
+        const val SUBSENSE_LANGUAGES = "%7B%22languages%22%3A%5B%22he%22%2C%22en%22%5D%2C%22maxSubtitles%22%3A30%7D"
+        val VTT_TIME = Regex("(?:\\d+:)?\\d{1,2}:\\d{2}\\.\\d{3}")
+        val ORIGINS = mapOf(
+            "opensubtitles" to "OpenSubtitles", "subdl" to "SubDL", "subsource" to "SubSource", "yts-subs" to "YIFY",
+            "podnapisi" to "Podnapisi", "addic7ed" to "Addic7ed", "gestdown" to "Addic7ed", "subtitlecat" to "SubtitleCat", "animetosho" to "AnimeTosho"
+        )
+        val TWO_LETTERS: Map<String, String> by lazy {
+            Locale.getISOLanguages().associateBy { runCatching { Locale(it).isO3Language }.getOrDefault(it) } + mapOf(
+                "fre" to "fr", "ger" to "de", "dut" to "nl", "gre" to "el", "cze" to "cs", "per" to "fa", "rum" to "ro", "chi" to "zh",
+                "ice" to "is", "mac" to "mk", "slo" to "sk", "alb" to "sq", "arm" to "hy", "geo" to "ka", "may" to "ms", "ind" to "id"
+            )
         }
     }
 }

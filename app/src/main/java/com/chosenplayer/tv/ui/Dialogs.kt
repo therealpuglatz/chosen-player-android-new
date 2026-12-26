@@ -9,7 +9,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.KeyEventType
@@ -1105,7 +1108,7 @@ fun SubtitlesSearchDialog(
                 Text(message, color = RoyalGoldLight, fontSize = 13.sp)
             }
 
-            if (loading) {
+            if (loading && results.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxWidth().height(180.dp),
                     contentAlignment = Alignment.Center
@@ -1126,11 +1129,20 @@ fun SubtitlesSearchDialog(
                     Text(Loc.t("No subtitles found", lang), color = TextMuted, fontSize = 14.sp)
                 }
             } else {
+                if (loading) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(Loc.t("Searching more sites...", lang), color = TextMuted, fontSize = 13.sp)
+                }
+                val list = rememberLazyListState()
+                var inList by remember { mutableStateOf(false) }
+                // What a slow site adds at the top is seen, unless the viewer is already choosing
+                LaunchedEffect(results.first().id) { if (!inList) list.scrollToItem(0) }
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
+                    state = list,
+                    modifier = Modifier.weight(1f).onFocusChanged { inList = it.hasFocus },
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    itemsIndexed(results, key = { idx, sub -> "${idx}_${sub.id}" }) { _, sub ->
+                    items(results, key = { it.id }) { sub ->
                         val isWizdom = sub.source.contains("Wizdom", ignoreCase = true)
                         TvFocusCard(
                             onClick = { onSelect(sub) },
@@ -1154,14 +1166,14 @@ fun SubtitlesSearchDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${sub.source} · ${sub.language.uppercase(Locale.ROOT)}",
+                                        text = if (sub.isMachine) "${sub.source} · ${Loc.t("Machine translation", lang)}" else sub.source,
                                         fontSize = 13.sp,
                                         color = if (isWizdom) RoyalGoldLight else TurqBright,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 Text(
-                                    text = if (sub.language.equals("he", true)) "🇮🇱 HE" else sub.language.uppercase(Locale.ROOT),
+                                    text = Locale.forLanguageTag(sub.language).getDisplayLanguage(Locale.forLanguageTag(lang)).ifBlank { sub.language },
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = RoyalGold

@@ -29,7 +29,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val storage = AppStorage(app)
     val epgEngine = EpgEngine(storage)
     val imdbService = ImdbService(storage)
-    val subtitleService = SubtitleService(app.filesDir)
+    internal var subtitleService = SubtitleService(app.filesDir)
+    internal var subtitleSearchJob: Job? = null
+    internal var subtitleLoadJob: Job? = null
     val player = ChosenExoPlayer(app)
     internal val recordings = ChosenApp.recordings(app)
     val recorder = recordings.recorder

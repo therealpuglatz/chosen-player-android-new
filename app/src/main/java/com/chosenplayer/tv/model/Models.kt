@@ -207,7 +207,8 @@ data class SubtitleItem(
     val language: String,
     val source: String,
     val downloadUrl: String,
-    val isZip: Boolean = false
+    val isZip: Boolean = false,
+    val isMachine: Boolean = false
 )
 
 data class RecordingFileItem(

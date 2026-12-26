@@ -10,7 +10,9 @@ import com.chosenplayer.tv.sources.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
@@ -252,38 +254,52 @@ fun AppViewModel.openSubtitlesSearch(season: Int? = null, episode: Int? = null) 
         subtitleResults = emptyList(),
         subtitleMessage = ""
     )
-    viewModelScope.launch {
+    stopSubtitleJobs()
+    subtitleSearchJob = viewModelScope.launch {
         var resolvedId = cachedImdbId
         if (resolvedId.isBlank() && cleanTitle.isNotBlank()) {
             val meta = runCatching { imdbService.lookup(cleanTitle, isSeriesSearch) }.getOrNull()
             resolvedId = meta?.imdbId ?: ""
         }
         val list = runCatching {
-            subtitleService.search(resolvedId, cleanTitle, targetSeason, targetEpisode)
+            subtitleService.search(resolvedId, cleanTitle, targetSeason, targetEpisode) { found ->
+                withContext(Dispatchers.Main) { _ui.value = _ui.value.copy(subtitleResults = found) }
+            }
         }.getOrDefault(emptyList())
+        ensureActive()
         _ui.value = _ui.value.copy(subtitlesLoading = false, subtitleResults = list)
     }
 }
 
+private fun AppViewModel.stopSubtitleJobs() {
+    subtitleSearchJob?.cancel()
+    subtitleLoadJob?.cancel()
+}
+
 fun AppViewModel.closeSubtitlesDialog() {
-    _ui.value = _ui.value.copy(showSubtitlesDialog = false)
+    stopSubtitleJobs()
+    _ui.value = _ui.value.copy(showSubtitlesDialog = false, subtitlesLoading = false)
 }
 
 fun AppViewModel.loadSubtitle(item: SubtitleItem) {
-    _ui.value = _ui.value.copy(subtitlesLoading = true)
+    // The list stays, so that another file can be chosen from the same place if this one fails
+    subtitleLoadJob?.cancel()
+    _ui.value = _ui.value.copy(subtitleMessage = tr("Loading..."))
     val target = _ui.value.nowPlaying
-    viewModelScope.launch {
+    subtitleLoadJob = viewModelScope.launch {
         try {
             val srtFile: File = subtitleService.downloadToUtf8Srt(item)
             // The viewer may have moved on to something else during the download
             if (_ui.value.nowPlaying === target) player.attachExternalSubtitle(srtFile, item.language)
+            subtitleSearchJob?.cancel()
             _ui.value = _ui.value.copy(
                 subtitlesLoading = false,
                 showSubtitlesDialog = false,
                 statusBanner = "${tr("Subtitles loaded")}: ${item.title}"
             )
         } catch (e: Throwable) {
-            _ui.value = _ui.value.copy(subtitlesLoading = false, subtitleMessage = "${tr("Error")}: ${describe(e)}")
+            ensureActive()
+            _ui.value = _ui.value.copy(subtitleMessage = describe(e))
         }
     }
 }
