@@ -36,14 +36,14 @@ object SharedHttp {
         .followSslRedirects(false)
         .build()
 
-    // Dedicated high-concurrency client for fast Archive EPG indexing (OkHttp default maxRequestsPerHost=5 bottlenecks 90-channel scans!)
+    // For questions about the past of many channels: a server that does not answer is given up quickly
     val archiveIndexClient: OkHttpClient = client.newBuilder()
         .dispatcher(Dispatcher().apply {
             maxRequests = 40
             maxRequestsPerHost = 16
         })
         .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(5, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
@@ -106,6 +106,15 @@ interface SourceProvider {
     suspend fun fetchBulkProviderEpg(): Map<String, List<EpgProgram>> = emptyMap()
     suspend fun fetchChannelShortEpg(channel: ChannelItem): List<EpgProgram> = emptyList()
     suspend fun fetchCatchupPrograms(channel: ChannelItem): List<EpgProgram> = emptyList()
-    suspend fun fetchCatchupProgramsForIndex(channel: ChannelItem): List<EpgProgram> = fetchCatchupPrograms(channel)
+
+    /** Whether the server can be asked what its channels showed in the past. */
+    val tellsPast: Boolean get() = false
+
+    /**
+     * What [channel] showed since [sinceMs], by the id of the channel, and the same of other channels if they came in the same answer.
+     * Throws when the server does not answer.
+     */
+    suspend fun fetchPast(channel: ChannelItem, sinceMs: Long): Map<String, List<EpgProgram>> = emptyMap()
+
     suspend fun resolveCatchupUrl(channel: ChannelItem, program: EpgProgram): Pair<String, Map<String, String>>? = null
 }

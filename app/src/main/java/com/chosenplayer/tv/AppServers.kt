@@ -61,6 +61,7 @@ fun AppViewModel.saveServer(
         val idx = current.indexOfFirst { it.id == profile.id }
         if (idx >= 0) current[idx] = profile else current.add(profile)
         storage.saveServers(current)
+        if (prev != null && (prev.type != type || prev.url != cleanUrl || prev.username != profile.username || macPlain.isNotBlank())) forgetPast(profile.id)
 
         val updatedStates = _ui.value.servers.toMutableList()
         val sIdx = updatedStates.indexOfFirst { it.profile.id == profile.id }
@@ -85,6 +86,7 @@ fun AppViewModel.saveServer(
 fun AppViewModel.deleteServer(serverId: String) {
     providers.remove(serverId)
     epgEngine.removeServerGuide(serverId)
+    forgetPast(serverId)
     if (_ui.value.nowPlaying?.serverId == serverId) stopPlayback()
     val remaining = _ui.value.servers.filterNot { it.profile.id == serverId }
     storage.saveServers(remaining.map { it.profile })
@@ -278,17 +280,7 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
             }
 
             viewModelScope.launch {
-                // Load persisted 4-hour archive EPG index immediately from disk cache (<20ms)
-                val diskArc = withContext(Dispatchers.IO) { storage.loadArchiveEpgCache(serverId) }
-                if (diskArc.isNotEmpty() && providers[serverId] === provider) {
-                    for ((uKey, progs) in diskArc) {
-                        archiveCatchupCache[uKey] = progs
-                        val chId = uKey.substringAfter('|', "")
-                        if (chId.isNotEmpty() && progs.isNotEmpty() && !com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderCatchupList(progs)) {
-                            epgEngine.mergeProviderPrograms(serverId, chId, progs)
-                        }
-                    }
-                }
+                loadPast(serverId, liveChs)
 
                 if (_ui.value.appSettings.autoSyncEpg && providers[serverId] === provider) {
                     launch {
@@ -296,7 +288,7 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
                         delay(3_000L)
                         if (providers[serverId] !== provider) return@launch
                         val typed = p.customEpgUrl.trim()
-                        epgEngine.setServerGuide(serverId, if (typed.isNotEmpty()) listOf(typed) else provider.providerEpgUrls)
+                        epgEngine.setServerGuide(serverId, if (typed.isNotEmpty()) listOf(typed) else provider.providerEpgUrls, liveChs)
                         retriggerLiveEpgSearchIfActive()
                     }
                 }
@@ -308,10 +300,10 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
                     retriggerLiveEpgSearchIfActive()
                 }
 
-                // Quietly pre-index archive EPG in the background so Archive search is instant
                 delay(15_000L)
                 if (providers[serverId] === provider) {
-                    prewarmArchiveCatchupCache(targetServerId = serverId)
+                    withContext(Dispatchers.Default) { epgEngine.prepareSearch(serverId, liveChs) }
+                    readPast(serverId, searching = false)
                 }
             }
         } catch (t: Throwable) {

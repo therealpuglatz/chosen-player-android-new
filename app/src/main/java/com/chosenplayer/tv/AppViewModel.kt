@@ -67,8 +67,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal val seriesPageCache = LinkedHashMap<String, Triple<List<SeriesItem>, Boolean, Int>>()
     internal var liveEpgSearchJob: Job? = null
     internal var archiveEpgSearchJob: Job? = null
-    internal var archivePrewarmJob: Job? = null
-    internal val archiveCatchupCache = ConcurrentHashMap<String, List<EpgProgram>>()
+    internal var pastJob: Job? = null
+    internal var pastServerId = ""
+    internal var pastForSearch = false
+    internal val pastSilentAtMs = ConcurrentHashMap<String, Long>()
+    internal val pastPrograms = ConcurrentHashMap<String, PastPrograms>()
+    internal var epgSyncJob: Job? = null
     internal var liveCategoryLoadJob: Job? = null
     internal var pendingStartupChannel: Pair<ChannelItem, Boolean>? = null
     internal var activeLiveList: List<ChannelItem> = emptyList()
@@ -282,7 +286,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (sec != MainSection.RADIO && _ui.value.playingRadioStation != null) stopPlayback()
         _ui.value = _ui.value.copy(section = sec)
         when (sec) {
-            MainSection.ARCHIVE -> prewarmArchiveCatchupCache()
+            MainSection.ARCHIVE -> resolveConnectedServerId()?.let { readPast(it, searching = false) }
             MainSection.LIVE_SPORTS -> refreshSportsGuide()
             // Loading shows the catalog, but the watch list that was open stays open
             MainSection.VOD -> if (_ui.value.vodItems.isEmpty()) {

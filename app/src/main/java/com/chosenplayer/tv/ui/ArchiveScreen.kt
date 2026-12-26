@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.chosenplayer.tv.*
+import com.chosenplayer.tv.epg.SearchQuery
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.player.ActiveRecordingState
 import com.chosenplayer.tv.ui.components.TvActionButton
@@ -79,6 +80,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
     ) {
         vm.getArchiveChannels()
     }
+    val query = remember(state.archiveSearchQuery) { SearchQuery(state.archiveSearchQuery) }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val dateTimeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
@@ -169,7 +171,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
 
         if (channels.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (state.archiveSearchingEpg) {
+                if (state.archiveSearchingEpg || state.archiveScanStatus.isNotBlank()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(20.dp), strokeWidth = 2.2.dp)
                         Text(state.archiveScanStatus.ifBlank { Loc.t("Scanning archive EPG", lang) }, color = RoyalGoldLight, fontSize = 14.sp)
@@ -206,14 +208,14 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                itemsIndexed(channels, key = { idx, ch -> "arc_${idx}_${ch.uniqueKey}" }) { idx, ch ->
+                itemsIndexed(channels, key = { _, ch -> ch.uniqueKey }) { idx, ch ->
                     val isFav = ch.uniqueKey in state.favorites
                     val isRec = recState.isRecording && recState.channelKey == ch.uniqueKey
-                    val epg = remember(ch.uniqueKey, state.epgRevision) {
-                        vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
+                    val epgHit = state.archiveSearchEpgHits[ch.uniqueKey]?.takeIf { query.inProgram(it) }
+                    val nowProg = if (epgHit != null) null else remember(ch.uniqueKey, state.epgRevision, state.clockMinute) {
+                        val now = System.currentTimeMillis()
+                        vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch).programs.firstOrNull { it.isLiveAt(now) }
                     }
-                    val nowCheck = System.currentTimeMillis()
-                    val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
                     val durBadge = if (ch.archiveHours >= 24) "${ch.archiveHours / 24} ${Loc.t("days", lang)}" else "${ch.archiveHours} ${Loc.t("hours", lang)}"
 
                     var rowMod: Modifier = Modifier.weight(1f)
@@ -286,7 +288,6 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                                         if (isRec) Text("● REC", color = DangerRed, fontSize = 12.sp, fontWeight = FontWeight.Black)
                                         if (isFav) Text("★", color = RoyalGold, fontSize = 13.sp)
                                     }
-                                    val epgHit = if (state.archiveSearchQuery.isNotBlank()) state.archiveSearchEpgHits[ch.uniqueKey] else null
                                     if (epgHit != null) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,

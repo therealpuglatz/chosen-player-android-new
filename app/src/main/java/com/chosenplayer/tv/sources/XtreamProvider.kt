@@ -678,38 +678,43 @@ class XtreamProvider(
     override suspend fun fetchChannelShortEpg(channel: ChannelItem): List<EpgProgram> =
         parseXtreamEpgAction("get_short_epg", "&stream_id=${channel.id}&limit=14")
 
-    override suspend fun fetchCatchupProgramsForIndex(channel: ChannelItem): List<EpgProgram> {
-        val all = parseXtreamEpgAction("get_simple_data_table", "&stream_id=${channel.id}", fastIndex = true)
+    override val tellsPast: Boolean get() = true
+
+    override suspend fun fetchPast(channel: ChannelItem, sinceMs: Long): Map<String, List<EpgProgram>> {
         val now = System.currentTimeMillis()
-        return all.filter { it.startUtcMs <= now }.sortedByDescending { it.startUtcMs }
+        val answer = getTextFastArchive(apiUrl("get_simple_data_table", "&stream_id=${channel.id}"))
+        return mapOf(channel.id to parseEpgListings(answer, now))
     }
 
     override suspend fun fetchCatchupPrograms(channel: ChannelItem): List<EpgProgram> {
-        val all = parseXtreamEpgAction("get_simple_data_table", "&stream_id=${channel.id}", fastIndex = false)
+        val all = parseXtreamEpgAction("get_simple_data_table", "&stream_id=${channel.id}")
         val now = System.currentTimeMillis()
         return all.filter { it.endUtcMs <= now }.sortedByDescending { it.startUtcMs }
     }
 
-    private suspend fun parseXtreamEpgAction(action: String, extra: String, fastIndex: Boolean = false): List<EpgProgram> {
+    private suspend fun parseXtreamEpgAction(action: String, extra: String): List<EpgProgram> {
         return try {
-            val raw = if (fastIndex) getTextFastArchive(apiUrl(action, extra)) else getText(apiUrl(action, extra))
-            val root = JSONObject(raw)
-            val arr = root.optJSONArray("epg_listings") ?: return emptyList()
-            val out = ArrayList<EpgProgram>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val startTs = o.optString("start_timestamp", "").toLongOrNull()?.times(1000L) ?: continue
-                val stopTs = o.optString("stop_timestamp", "").toLongOrNull()?.times(1000L) ?: continue
-                val title = decodeBase64Safe(o.optString("title", ""))
-                val desc = decodeBase64Safe(o.optString("description", ""))
-                if (title.isNotEmpty() && stopTs > startTs) {
-                    out.add(EpgProgram(startTs, stopTs, title, desc, "", "Provider"))
-                }
-            }
-            out.sortedBy { it.startUtcMs }
+            parseEpgListings(getText(apiUrl(action, extra)))
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private fun parseEpgListings(raw: String, startedBeforeMs: Long = Long.MAX_VALUE): List<EpgProgram> {
+        val arr = JSONObject(raw).optJSONArray("epg_listings") ?: return emptyList()
+        val out = ArrayList<EpgProgram>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val startTs = o.optString("start_timestamp", "").toLongOrNull()?.times(1000L) ?: continue
+            val stopTs = o.optString("stop_timestamp", "").toLongOrNull()?.times(1000L) ?: continue
+            if (startTs > startedBeforeMs) continue
+            val title = decodeBase64Safe(o.optString("title", ""))
+            val desc = decodeBase64Safe(o.optString("description", ""))
+            if (title.isNotEmpty() && stopTs > startTs) {
+                out.add(EpgProgram(startTs, stopTs, title, desc, "", "Provider"))
+            }
+        }
+        return out.sortedBy { it.startUtcMs }
     }
 
     override suspend fun resolveCatchupUrl(channel: ChannelItem, program: EpgProgram): Pair<String, Map<String, String>>? {

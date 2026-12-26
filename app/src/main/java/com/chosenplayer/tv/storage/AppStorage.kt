@@ -5,23 +5,21 @@ import android.os.Environment
 import com.chosenplayer.tv.model.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 class AppStorage(private val context: Context) {
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
         encodeDefaults = true
-    }
-
-    private val compactJson = Json {
-        ignoreUnknownKeys = true
-        prettyPrint = false
-        encodeDefaults = false
     }
 
     val dataDir: File get() = context.filesDir
@@ -78,30 +76,65 @@ class AppStorage(private val context: Context) {
     fun loadServerRecipes(): Map<String, ServerRecipe> = readOrDefault("server-recipes.json", emptyMap())
     fun saveServerRecipes(map: Map<String, ServerRecipe>) = write("server-recipes.json", map)
 
-    fun loadArchiveEpgCache(serverId: String, maxAgeMs: Long = 4L * 3_600_000L): Map<String, List<EpgProgram>> {
-        val safeId = serverId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        val f = File(cacheDir, "archive-epg-$safeId.json")
+    private fun pastFile(serverId: String) = File(cacheDir, "past-${serverId.replace(Regex("[^a-zA-Z0-9_-]"), "_")}.bin")
+
+    /** What the archive channels of a server showed, by the key of the channel. */
+    @Synchronized
+    fun loadPast(serverId: String): Map<String, PastPrograms> {
+        val f = pastFile(serverId)
         if (!f.exists()) return emptyMap()
-        if (System.currentTimeMillis() - f.lastModified() > maxAgeMs) return emptyMap()
         return try {
-            val txt = f.readText(Charsets.UTF_8)
-            if (txt.isBlank()) emptyMap() else compactJson.decodeFromString<Map<String, List<EpgProgram>>>(txt)
+            DataInputStream(GZIPInputStream(f.inputStream().buffered(), 32 * 1024)).use { d ->
+                if (d.readInt() != PAST_FORMAT) return emptyMap()
+                buildMap {
+                    repeat(d.readInt()) {
+                        val key = d.readUTF()
+                        val readAt = d.readLong()
+                        put(key, PastPrograms(List(d.readInt()) {
+                            EpgProgram(d.readLong(), d.readLong(), d.readUTF(), d.readUTF(), sourceLabel = "Provider", providerProgramId = d.readUTF(), providerCmd = d.readUTF())
+                        }, readAt))
+                    }
+                }
+            }
         } catch (_: Exception) {
+            f.delete()
             emptyMap()
         }
     }
 
-    fun saveArchiveEpgCache(serverId: String, data: Map<String, List<EpgProgram>>) {
-        if (data.isEmpty()) return
+    @Synchronized
+    fun savePast(serverId: String, data: Map<String, PastPrograms>) {
+        val part = File(cacheDir, "past.part")
         try {
-            val safeId = serverId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-            val f = File(cacheDir, "archive-epg-$safeId.json")
-            val tmp = File(cacheDir, "archive-epg-$safeId.json.tmp")
-            tmp.writeText(compactJson.encodeToString(data), Charsets.UTF_8)
-            if (f.exists()) f.delete()
-            tmp.renameTo(f)
+            // A text of more than 64 KB cannot be written this way, and no title is that long
+            fun DataOutputStream.text(s: String, max: Int) = writeUTF(s.take(max))
+            DataOutputStream(GZIPOutputStream(part.outputStream().buffered(), 32 * 1024)).use { d ->
+                d.writeInt(PAST_FORMAT)
+                d.writeInt(data.size)
+                for ((key, past) in data) {
+                    d.writeUTF(key)
+                    d.writeLong(past.readAtMs)
+                    d.writeInt(past.programs.size)
+                    for (p in past.programs) {
+                        d.writeLong(p.startUtcMs)
+                        d.writeLong(p.endUtcMs)
+                        d.text(p.title, 400)
+                        d.text(p.description, 400)
+                        d.text(p.providerProgramId, 400)
+                        d.text(p.providerCmd, 4_000)
+                    }
+                }
+            }
+            replace(part, pastFile(serverId))
         } catch (_: Exception) {
+        } finally {
+            part.delete()
         }
+    }
+
+    @Synchronized
+    fun deletePast(serverId: String) {
+        pastFile(serverId).delete()
     }
 
     fun saveBackupFile(content: String): File {
@@ -169,6 +202,10 @@ class AppStorage(private val context: Context) {
 
     // Android replaces the old file in one step. Where that is refused the old one is deleted first.
     private fun replace(from: File, to: File): Boolean = from.renameTo(to) || (to.delete() && from.renameTo(to))
+
+    private companion object {
+        const val PAST_FORMAT = 1
+    }
 
     private inline fun <reified T> write(name: String, value: T): Boolean {
         return try {

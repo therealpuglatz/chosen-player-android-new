@@ -51,6 +51,8 @@ object Loc {
         "Search channels..." to "חיפוש ערוצים ולוח שידורים...",
         "Search channels & EPG (e.g. Boston)..." to "חיפוש ערוצים ולוח שידורים (למשל Boston)...",
         "Searching channels & EPG" to "חיפוש בערוצים ובלוח השידורים",
+        "The guide is still loading, more results may come" to "לוח השידורים עוד נטען, ייתכן שיתווספו תוצאות",
+        "Reading the past days from the server" to "קורא מהשרת את הימים הקודמים",
         "EPG Match" to "נמצא בלוח השידורים",
         "Aired" to "שודר",
         "No movies available on this server" to "לא נמצאו סרטים בשרת זה",

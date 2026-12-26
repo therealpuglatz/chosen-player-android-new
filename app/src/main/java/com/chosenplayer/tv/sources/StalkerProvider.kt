@@ -3,6 +3,7 @@ package com.chosenplayer.tv.sources
 import android.util.Base64
 import android.util.JsonReader
 import android.util.JsonToken
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.InterruptedIOException
 
@@ -13,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
@@ -26,6 +29,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicInteger
 
 class StalkerProvider(
     private val serverId: String,
@@ -2278,63 +2282,86 @@ class StalkerProvider(
         }
     }
 
-    private suspend fun fetchSingleDayCatchupFast(channelId: String, dateStr: String, maxPages: Int = 3): List<EpgProgram> {
-        val dayOut = ArrayList<EpgProgram>()
-        val seen = HashSet<String>()
-        var fetchedCount = 0
-        for (page in 1..maxPages) {
-            val js = runCatching {
-                callJsArchiveFast("epg", "get_simple_data_table", "ch_id" to channelId, "date" to dateStr, "p" to page.toString())
-            }.getOrNull() ?: break
-            val rows = extractArray(js)
-            if (rows.isEmpty()) break
-            val parsed = parseStalkerEpgRows(rows)
-            var added = 0
-            for (p in parsed) {
-                val key = "${p.startUtcMs}|${p.providerProgramId.ifBlank { p.title }}"
-                if (seen.add(key)) { dayOut.add(p); added++ }
+    override val tellsPast: Boolean get() = true
+
+    // The table of the whole guide answers for ten channels and several days at once. The table of one channel
+    // gives ten programs in every answer, so it takes a dozen questions. Null while it is not known whether the first one works here.
+    @Volatile private var guideTableWorks: Boolean? = null
+    private val guideTableDoubts = AtomicInteger(0)
+
+    override suspend fun fetchPast(channel: ChannelItem, sinceMs: Long): Map<String, List<EpgProgram>> {
+        if (guideTableWorks != false) {
+            val answer = runCatching { readGuideTable(channel, sinceMs) }
+            currentCoroutineContext().ensureActive()
+            if (guideTableWorks == true) return answer.getOrThrow()
+            val rows = answer.getOrNull()
+            val now = System.currentTimeMillis()
+            // Some portals answer only with what is on now
+            if (rows?.get(channel.id).orEmpty().any { it.endUtcMs < now - 3 * 3_600_000L && !ChannelNormalizer.isPlaceholderProgramTitle(it.title) }) {
+                guideTableWorks = true
+                return rows!!
             }
-            fetchedCount += rows.size
-            // Respect Stalker pagination metadata so we NEVER make an extra empty HTTP call!
-            val totalItems = (js as? JSONObject)?.optInt("total_items", 0) ?: 0
-            val maxPageItems = (js as? JSONObject)?.optInt("max_page_items", 0) ?: 0
-            if (added == 0) break
-            if (totalItems > 0 && fetchedCount >= totalItems) break
-            if (maxPageItems > 0 && rows.size < maxPageItems) break
-            if (maxPageItems <= 0 && rows.size < 10) break
         }
-        return dayOut
+        val programs = readDays(channel, sinceMs)
+        if (guideTableWorks == null && (programs.isNotEmpty() || guideTableDoubts.incrementAndGet() >= 3)) guideTableWorks = false
+        return mapOf(channel.id to programs)
     }
 
-    override suspend fun fetchCatchupProgramsForIndex(channel: ChannelItem): List<EpgProgram> = coroutineScope {
-        val now = System.currentTimeMillis()
-        val daysBack = ((channel.archiveHours / 24).coerceIn(1, 2))
-        val dates = (0..daysBack).map { d ->
-            val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            val target = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -d) }
-            fmt.format(target.time)
+    private suspend fun readGuideTable(channel: ChannelItem, sinceMs: Long): Map<String, List<EpgProgram>> {
+        // The portal reads these hours by its own clock, which may be of another country
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        val away = 12 * 3_600_000L
+        val js = callJsArchiveFast(
+            "epg", "get_data_table",
+            "from" to fmt.format(Date(sinceMs - away)), "to" to fmt.format(Date(System.currentTimeMillis() + away)),
+            "ch_id" to channel.id, "fav" to "0", "p" to "0" // page 0 is the one with this channel
+        ) ?: throw IOException("No answer")
+        val out = HashMap<String, List<EpgProgram>>()
+        for (row in extractArray(js)) {
+            val id = row.optString("ch_id", "").trim()
+            val programs = when (val epg = row.opt("epg")) {
+                is JSONArray -> (0 until epg.length()).mapNotNull { epg.optJSONObject(it) }
+                is JSONObject -> epg.keys().asSequence().mapNotNull { epg.optJSONObject(it) }.toList()
+                else -> continue
+            }
+            if (id.isNotEmpty()) out[id] = parseStalkerEpgRows(programs)
         }
+        return out
+    }
 
-        // Probe Day 0 first: if portal returns empty or only TimeShift placeholders for this channel, skip Days 1..N immediately!
-        val day0 = fetchSingleDayCatchupFast(channel.id, dates[0], maxPages = 3)
-        if (day0.isEmpty() || com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderCatchupList(day0)) {
-            return@coroutineScope emptyList()
+    private suspend fun readDay(channelId: String, day: String): List<EpgProgram> {
+        val out = LinkedHashMap<String, EpgProgram>()
+        var rowsRead = 0
+        for (page in 1..8) {
+            val answer = runCatching { callJsArchiveFast("epg", "get_simple_data_table", "ch_id" to channelId, "date" to day, "p" to page.toString()) }
+            currentCoroutineContext().ensureActive()
+            val js = answer.getOrNull() ?: if (page == 1) throw IOException("No answer", answer.exceptionOrNull()) else break
+            val rows = extractArray(js)
+            val before = out.size
+            for (p in parseStalkerEpgRows(rows)) out.putIfAbsent("${p.startUtcMs}|${p.providerProgramId.ifBlank { p.title }}", p)
+            rowsRead += rows.size
+            val total = (js as? JSONObject)?.optInt("total_items", 0) ?: 0
+            val pageSize = ((js as? JSONObject)?.optInt("max_page_items", 0) ?: 0).takeIf { it > 0 } ?: 10
+            if (out.size == before || rows.size < pageSize || total in 1..rowsRead) break
         }
+        return out.values.toList()
+    }
 
-        // Fetch Days 1..daysBack IN PARALLEL (2-3 RTTs total instead of 12-16 sequential calls!)
-        val otherDays = if (dates.size > 1) {
-            dates.drop(1).map { ds ->
-                async { fetchSingleDayCatchupFast(channel.id, ds, maxPages = 3) }
-            }.awaitAll().flatten()
-        } else emptyList()
-
-        val seen = HashSet<String>()
-        val combined = ArrayList<EpgProgram>(day0.size + otherDays.size)
-        for (p in day0 + otherDays) {
-            val key = "${p.startUtcMs}|${p.providerProgramId.ifBlank { p.title }}"
-            if (seen.add(key)) combined.add(p)
+    private suspend fun readDays(channel: ChannelItem, sinceMs: Long): List<EpgProgram> = coroutineScope {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val day = Calendar.getInstance()
+        val today = readDay(channel.id, fmt.format(day.time))
+        // No real guide today means that there is none for the days before
+        if (ChannelNormalizer.isPlaceholderCatchupList(today)) return@coroutineScope emptyList()
+        val before = ArrayList<String>()
+        val first = fmt.format(Date(sinceMs))
+        while (fmt.format(day.time) > first) {
+            day.add(Calendar.DAY_OF_YEAR, -1)
+            before.add(fmt.format(day.time))
         }
-        combined.filter { it.startUtcMs <= now }.sortedByDescending { it.startUtcMs }
+        (before.map { async { runCatching { readDay(channel.id, it) }.getOrDefault(emptyList()) } }.awaitAll().flatten() + today)
+            .distinctBy { "${it.startUtcMs}|${it.providerProgramId.ifBlank { it.title }}" }
+            .sortedBy { it.startUtcMs }
     }
 
     override suspend fun fetchCatchupPrograms(channel: ChannelItem): List<EpgProgram> {
@@ -2393,7 +2420,8 @@ class StalkerProvider(
     }
 
     private fun parseSingleStalkerEpgRow(r: JSONObject): EpgProgram? {
-        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        // Making this for every one of thousands of programs takes long, and most portals give the time as a number
+        val fmt by lazy(LazyThreadSafetyMode.NONE) { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") } }
         val startMs = r.optLong("start_timestamp", 0L).takeIf { it > 0L }?.times(1000L)
             ?: runCatching { fmt.parse(r.optString("time", ""))?.time }.getOrNull() ?: return null
         var stopMs = r.optLong("stop_timestamp", 0L).takeIf { it > 0L }?.times(1000L)

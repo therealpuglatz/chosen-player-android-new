@@ -157,6 +157,9 @@ data class EpgProgram(
     fun remainingMinutesAt(nowUtcMs: Long): Long = ((endUtcMs - nowUtcMs) / 60_000L).coerceAtLeast(0L)
 }
 
+/** What a server told about the past of one channel, with the times of the server and in their order. */
+class PastPrograms(val programs: List<EpgProgram>, val readAtMs: Long)
+
 @Serializable
 data class EpgSourceConfig(
     val Name: String = "",

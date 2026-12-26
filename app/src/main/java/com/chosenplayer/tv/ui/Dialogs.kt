@@ -40,6 +40,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import coil.compose.AsyncImage
+import com.chosenplayer.tv.epg.SearchQuery
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.pairing.QrCodeGenerator
@@ -1188,11 +1189,8 @@ fun CatchupArchiveDialog(
     val timeFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
     var filterQuery by remember(channel.uniqueKey, initialFilter) { mutableStateOf(initialFilter) }
     val filteredPrograms = remember(programs, filterQuery) {
-        val tokens = filterQuery.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) programs
-        else programs.filter { p ->
-            com.chosenplayer.tv.epg.EpgEngine.matchesProgram(p, tokens) > 0
-        }
+        val query = SearchQuery(filterQuery)
+        if (query.isEmpty) programs else programs.filter { query.inProgram(it) }
     }
 
     AppDialog(

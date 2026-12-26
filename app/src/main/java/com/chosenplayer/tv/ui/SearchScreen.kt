@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.chosenplayer.tv.*
+import com.chosenplayer.tv.epg.SearchQuery
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.player.ActiveRecordingState
 import com.chosenplayer.tv.ui.components.TvActionButton
@@ -52,6 +53,7 @@ internal fun SearchWorkspace(
     }
 
     val activeServer = connectedServers.firstOrNull { it.profile.id == state.activeServerId } ?: connectedServers.first()
+    val query = remember(state.liveSearchQuery) { SearchQuery(state.liveSearchQuery) }
     val hasQuery = state.liveSearchQuery.trim().isNotEmpty()
     val results = remember(state.activeServerId, state.liveSearchQuery, state.liveSearchEpgHits, activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories, state.customGroups) {
         if (hasQuery) vm.getDisplayedLiveChannels() else emptyList()
@@ -120,7 +122,11 @@ internal fun SearchWorkspace(
         ) {
             Text(
                 text = if (!hasQuery) Loc.t("Type a channel, team, or program name to search", lang)
-                else "${results.size} ${Loc.t("Channels", lang)} · ${Loc.t("Searching channels & EPG", lang)}",
+                else "${results.size} ${Loc.t("Channels", lang)}" + when {
+                    state.liveSearchingEpg -> " · ${Loc.t("Searching channels & EPG", lang)}"
+                    vm.epgEngine.totalIndexedChannels == 0 && state.appSettings.autoSyncEpg -> " · ${Loc.t("The guide is still loading, more results may come", lang)}"
+                    else -> ""
+                },
                 color = RoyalGoldLight,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
@@ -158,18 +164,19 @@ internal fun SearchWorkspace(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(results, key = { idx, ch -> "srch_${idx}_${ch.uniqueKey}" }) { _, ch ->
+                itemsIndexed(results, key = { _, ch -> ch.uniqueKey }) { _, ch ->
                     val isFav = ch.uniqueKey in state.favorites
                     val isRec = recState.isRecording && recState.channelKey == ch.uniqueKey
-                    val epg = remember(ch.uniqueKey, state.epgRevision) {
-                        vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
-                    }
                     val nowCheck = System.currentTimeMillis()
-                    val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
-                    val epgHit = state.liveSearchEpgHits[ch.uniqueKey]
+                    val epgHit = state.liveSearchEpgHits[ch.uniqueKey]?.takeIf { query.inProgram(it) }
+                    val nowProg = if (epgHit != null) null else remember(ch.uniqueKey, state.epgRevision, state.clockMinute) {
+                        vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch).programs.firstOrNull { it.isLiveAt(nowCheck) }
+                    }
+                    val isOver = epgHit != null && epgHit.endUtcMs <= nowCheck
 
                     TvFocusCardStateful(
-                        onClick = { vm.playChannel(ch, goFullscreen = true) },
+                        // What is already over is watched from the archive
+                        onClick = { if (isOver) vm.openCatchupForChannel(ch) else vm.playChannel(ch, goFullscreen = true) },
                         onLongClick = { vm.openChannelContextMenu(ch) },
                         modifier = Modifier.fillMaxWidth().focusSpot("r_${ch.uniqueKey}")
                     ) { focused ->
@@ -264,7 +271,7 @@ internal fun SearchWorkspace(
                                 }
                             }
 
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = RoyalGold)
+                            Icon(if (isOver) Icons.Default.Replay else Icons.Default.PlayArrow, contentDescription = null, tint = RoyalGold)
                         }
                     }
                 }

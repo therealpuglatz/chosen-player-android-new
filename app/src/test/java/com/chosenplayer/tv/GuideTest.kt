@@ -108,7 +108,7 @@ class GuideTest {
         assertEquals("back to no shift", "News 3", engine.resolve(0, ch).now())
 
         // A search gives the same times as the list
-        val found = engine.findMatchingProgramsForChannels("s", 60, listOf(ch), listOf("news", "2")).values.single()
+        val found = engine.search("s", 60, listOf(ch), com.chosenplayer.tv.epg.SearchQuery("news 2"), past = true).values.single()
         assertEquals(moved.programs[2].startUtcMs, found.startUtcMs)
 
         // A shift for one channel, without choosing another guide for it

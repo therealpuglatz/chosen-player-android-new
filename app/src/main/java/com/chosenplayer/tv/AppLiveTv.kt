@@ -1,11 +1,13 @@
 package com.chosenplayer.tv
 
 import androidx.lifecycle.viewModelScope
+import com.chosenplayer.tv.epg.SearchQuery
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.player.NowPlaying
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -16,7 +18,7 @@ fun AppViewModel.selectActiveServer(serverId: String) {
     val savedCat = storage.loadSettings().lastCategoryByServer[serverId] ?: "*"
     liveEpgSearchJob?.cancel()
     archiveEpgSearchJob?.cancel()
-    archivePrewarmJob?.cancel()
+    pastJob?.cancel()
     _ui.value = _ui.value.copy(
         activeServerId = serverId,
         selectedCategoryId = savedCat,
@@ -103,90 +105,55 @@ fun AppViewModel.selectCategory(catId: String) {
     }
 }
 
+/** The guide has something new. */
 fun AppViewModel.retriggerLiveEpgSearchIfActive() {
     val q = _ui.value.liveSearchQuery.trim()
-    if (q.length >= 2) {
-        runLiveEpgSearch(q, immediate = true)
-    }
+    if (q.length >= 2) runLiveEpgSearch(q, again = true)
     val aq = _ui.value.archiveSearchQuery.trim()
-    if (aq.length >= 2) {
-        runArchiveEpgSearch(aq, immediate = true)
-    }
+    if (aq.length >= 2) runArchiveSearch(aq, again = true)
 }
 
 fun AppViewModel.setLiveSearch(q: String) {
     val trimmed = q.trim()
-    liveEpgSearchJob?.cancel()
-
-    val nextSection = _ui.value.section
-
-    if (trimmed.length < 2) {
-        _ui.value = _ui.value.copy(
-            section = nextSection,
-            liveSearchQuery = q,
-            liveSearchEpgHits = emptyMap(),
-            liveSearchingEpg = false
-        )
-        return
+    _ui.value = _ui.value.copy(liveSearchQuery = q)
+    if (trimmed.length >= 2) {
+        runLiveEpgSearch(trimmed, again = false)
+    } else {
+        liveEpgSearchJob?.cancel()
+        _ui.value = _ui.value.copy(liveSearchEpgHits = emptyMap(), liveSearchingEpg = false)
     }
-
-    _ui.value = _ui.value.copy(
-        section = nextSection,
-        liveSearchQuery = q
-    )
-    runLiveEpgSearch(trimmed, immediate = false)
 }
 
-internal fun AppViewModel.runLiveEpgSearch(trimmed: String, immediate: Boolean) {
-    val srv = _ui.value.servers.firstOrNull { it.profile.id == _ui.value.activeServerId && it.connected }
-        ?: _ui.value.servers.firstOrNull { it.connected }
-    if (srv == null) {
-        _ui.value = _ui.value.copy(liveSearchEpgHits = emptyMap(), liveSearchingEpg = false)
-        return
-    }
-
-    if (epgEngine.loadedSourceCount == 0) {
-        syncEpg(force = false)
-    }
-
-    val tokens = trimmed.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (tokens.isEmpty()) {
-        _ui.value = _ui.value.copy(liveSearchEpgHits = emptyMap(), liveSearchingEpg = false)
-        return
-    }
+/** [again] is the same search after something new came. It is quick, so nothing on the screen says that it runs. */
+internal fun AppViewModel.runLiveEpgSearch(trimmed: String, again: Boolean) {
+    val srv = searchedServer() ?: return
+    if (epgEngine.loadedSourceCount == 0 && epgEngine.isSyncDue()) syncEpg(force = false)
 
     liveEpgSearchJob?.cancel()
-    _ui.value = _ui.value.copy(liveSearchingEpg = true)
+    if (!again) _ui.value = _ui.value.copy(liveSearchingEpg = true)
     liveEpgSearchJob = viewModelScope.launch {
-        try {
-            if (!immediate) delay(180)
-            val epgHits = withContext(Dispatchers.Default) {
-                epgEngine.findMatchingProgramsForChannels(
+        delay(if (again) 400 else 180)
+        val query = SearchQuery(trimmed)
+        val hits = withContext(Dispatchers.Default) {
+            runCatching {
+                epgEngine.search(
                     serverId = srv.profile.id,
                     serverOffsetMinutes = srv.profile.epgOffsetMinutes,
                     channels = srv.liveChannels,
-                    tokens = tokens
+                    query = query,
+                    archive = { pastPrograms[it.uniqueKey]?.programs },
+                    onTitles = { found -> withContext(Dispatchers.Main) { _ui.value = _ui.value.copy(liveSearchEpgHits = found) } }
                 )
-            }
-            if (_ui.value.liveSearchQuery.trim() == trimmed) {
-                _ui.value = _ui.value.copy(
-                    liveSearchEpgHits = epgHits,
-                    liveSearchingEpg = false
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            if (_ui.value.liveSearchQuery.trim() == trimmed) {
-                _ui.value = _ui.value.copy(liveSearchingEpg = false)
-            }
-        } finally {
-            if (_ui.value.liveSearchQuery.trim() == trimmed && _ui.value.liveSearchingEpg) {
-                _ui.value = _ui.value.copy(liveSearchingEpg = false)
             }
         }
+        currentCoroutineContext().ensureActive()
+        _ui.value = _ui.value.copy(liveSearchEpgHits = hits.getOrNull() ?: _ui.value.liveSearchEpgHits, liveSearchingEpg = false)
     }
 }
+
+internal fun AppViewModel.searchedServer(): RuntimeServerState? =
+    _ui.value.servers.firstOrNull { it.profile.id == _ui.value.activeServerId && it.connected }
+        ?: _ui.value.servers.firstOrNull { it.connected }
 
 fun AppViewModel.getDisplayedLiveChannels(): List<ChannelItem> {
     val state = _ui.value
@@ -195,19 +162,17 @@ fun AppViewModel.getDisplayedLiveChannels(): List<ChannelItem> {
         ?: return emptyList()
 
     val q = state.liveSearchQuery.trim()
-    val tokens = if (q.isNotEmpty()) q.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() } else emptyList()
+    val query = SearchQuery(q)
 
     val hiddenChs = state.hiddenChannels
     val hiddenCats = state.hiddenCategories
     val baseList = when {
+        !query.isEmpty -> activeSrv.liveChannels.filter { it.uniqueKey !in hiddenChs }
         state.selectedCategoryId.startsWith("custom:") -> {
             val gId = state.selectedCategoryId.removePrefix("custom:")
             val grp = state.customGroups.firstOrNull { it.id == gId }
             val keySet = grp?.channelKeys?.toSet() ?: emptySet()
             state.servers.filter { it.connected }.flatMap { it.liveChannels }.filter { it.uniqueKey in keySet }
-        }
-        tokens.isNotEmpty() -> {
-            activeSrv.liveChannels.filter { it.uniqueKey !in hiddenChs }
         }
         state.selectedCategoryId == "*" -> {
             activeSrv.liveChannels.filter { ch ->
@@ -221,16 +186,16 @@ fun AppViewModel.getDisplayedLiveChannels(): List<ChannelItem> {
         }
     }
 
-    val filtered = if (tokens.isEmpty()) {
+    val filtered = if (query.isEmpty) {
         baseList
     } else {
         val epgHits = state.liveSearchEpgHits
         val now = System.currentTimeMillis()
         val matched = ArrayList<Pair<Int, ChannelItem>>()
         for (ch in baseList) {
-            val hay = "${ch.name} ${ch.categoryName}".lowercase(Locale.ROOT)
-            val nameMatch = tokens.all { hay.contains(it) }
-            val epgProg = epgHits[ch.uniqueKey]
+            val nameMatch = query.inChannel(ch.name, ch.categoryName)
+            // While typing, what was found for the letters before may no longer fit
+            val epgProg = epgHits[ch.uniqueKey]?.takeIf { query.inProgram(it) }
             if (!nameMatch && epgProg == null) continue
 
             val rank = when {
@@ -241,8 +206,8 @@ fun AppViewModel.getDisplayedLiveChannels(): List<ChannelItem> {
             }
             matched.add(rank to ch)
         }
-        matched.sortWith(compareBy<Pair<Int, ChannelItem>> { it.first }.thenBy { it.second.name.lowercase(Locale.ROOT) })
-        matched.take(500).map { it.second }
+        matched.sortWith(compareBy<Pair<Int, ChannelItem>> { it.first }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.second.name })
+        matched.map { it.second }.distinctBy { it.uniqueKey }.take(500)
     }
     activeLiveList = filtered
     return filtered
