@@ -323,3 +323,12 @@ class SleepTimerTest : PlaybackBase() {
         note("stopped, and stayed quiet after returning")
     }
 }
+
+class MovieMissingTest : PlaybackBase() {
+    @Test fun saysSoWithoutALongWait() {
+        server.code = mapOf("/movie/gone" to 404)
+        vm.playVod(movie("gone")); val ms = await("told", 20_000) { pState.errorMessage != null }
+        note("told after ${ms}ms and ${server.count("/movie/gone")} requests"); assertEquals("The server does not have this file (404)", pState.errorMessage)
+        assertTrue("${server.count("/movie/gone")}", server.count("/movie/gone") <= 4)
+    }
+}

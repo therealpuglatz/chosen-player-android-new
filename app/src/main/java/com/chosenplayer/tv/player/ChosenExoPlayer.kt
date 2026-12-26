@@ -144,6 +144,9 @@ class ChosenExoPlayer(private val context: Context) {
         }
     }
 
+    @Volatile private var redirectedUrl: String = ""
+    @Volatile private var redirectedHost: String = ""
+
     private val streamHttpClient: OkHttpClient = OkHttpClient.Builder()
         .protocols(listOf(Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(4, 2, TimeUnit.MINUTES))
@@ -158,7 +161,7 @@ class ChosenExoPlayer(private val context: Context) {
             val parent = currentUrl
             if (req.url.query == null && parent.contains("token=", ignoreCase = true)) {
                 val pUri = runCatching { Uri.parse(parent) }.getOrNull()
-                if (pUri != null && pUri.host.equals(req.url.host, ignoreCase = true)) {
+                if (pUri != null && (pUri.host.equals(req.url.host, ignoreCase = true) || (parent == redirectedUrl && req.url.host == redirectedHost))) {
                     val tok = pUri.getQueryParameter("token")
                     if (!tok.isNullOrBlank()) {
                         val patchedUrl = req.url.newBuilder().addQueryParameter("token", tok).build()
@@ -166,7 +169,15 @@ class ChosenExoPlayer(private val context: Context) {
                     }
                 }
             }
-            chain.proceed(req)
+            chain.proceed(req).also { resp ->
+                // The parts of the stream are then on the other server
+                if (req.url.toString() == parent && resp.request.url.host != req.url.host &&
+                    resp.request.url.queryParameter("token") != null
+                ) {
+                    redirectedHost = resp.request.url.host
+                    redirectedUrl = parent
+                }
+            }
         }
         .build()
 
@@ -303,9 +314,12 @@ class ChosenExoPlayer(private val context: Context) {
 
     private val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
         .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(2) {
-            // Asking again at once only keeps the subscription busy: the app decides when to try
-            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-                if (httpCodeOf(loadErrorInfo.exception) == HTTP_REFUSED) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+            // Asking again at once only keeps the subscription busy, or gets the same answer: the app decides what to try
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val code = httpCodeOf(loadErrorInfo.exception)
+                val final = code == HTTP_REFUSED || (!_state.value.isLive && code in listOf(401, 403, 404, 410))
+                return if (final) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+            }
         })
 
     private val trackSelector = DefaultTrackSelector(context)
@@ -497,6 +511,11 @@ class ChosenExoPlayer(private val context: Context) {
                 }
                 // For VOD/Episode HTTP 401/403: stage 0 tried clean VLC, stage 1 tries MAG250 full portal headers -> if both 403, refresh token & flip strategy!
                 if (!_state.value.isLive && httpCode in listOf(401, 403) && retryStage >= 2 && askForFreshLink(httpCode)) return
+                // A missing file stays missing whoever asks for it
+                if (!_state.value.isLive && httpCode in listOf(404, 410) && retryStage >= 1) {
+                    if (!askForFreshLink(httpCode)) showError(errorDetail(error))
+                    return
+                }
                 if (isHttp && tryNextFallbackProfile(httpCode)) return
                 if ((rejected || (!_state.value.isLive && httpCode == 408)) && askForFreshLink(httpCode)) return
                 if (connectionProblem && askForReconnect()) return
@@ -505,8 +524,11 @@ class ChosenExoPlayer(private val context: Context) {
         })
     }
 
-    private fun errorDetail(error: PlaybackException): String =
-        listOfNotNull(error.errorCodeName, error.cause?.message?.take(120)).joinToString(": ")
+    private fun errorDetail(error: PlaybackException): String = when (val code = httpCodeOf(error.cause)) {
+        401, 403 -> "The server refuses to play this ($code)"
+        404, 410 -> "The server does not have this file ($code)"
+        else -> listOfNotNull(error.errorCodeName, error.cause?.message?.take(120)).joinToString(": ")
+    }
 
     private fun isConnectionProblem(error: PlaybackException, httpCode: Int?): Boolean =
         if (httpCode != null) {

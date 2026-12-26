@@ -45,15 +45,22 @@ class UsageTest : PlaybackBase() {
     }
 }
 
-class ArrowTest : PlaybackBase() {
+class ArrowTest : PlaceBase() {
+    /** The list marks its channel after a pause that is measured in real time, while the clock of the test runs faster. */
+    private fun openList(arrow: Int, name: String) {
+        key(arrow); val until = System.nanoTime() + 10_000_000_000L
+        do { run(100); shoot(name) } while ((marked()?.width() ?: 1920) > 1000 && System.nanoTime() < until)
+        assertTrue("$name: ${marked()}", marked()!!.width() < 1000)
+    }
+
     @Test fun arrowsFollowTheScreenAndTimeDoesNot() {
         vm.playChannel(ch(1)); awaitPlaying("live"); run(300)
-        key(KeyEvent.KEYCODE_DPAD_RIGHT); run(400); shoot("u-drawer-he"); run(400); shoot("u-drawer-he")          // Hebrew: the list is on the right
+        openList(KeyEvent.KEYCODE_DPAD_RIGHT, "u-drawer-he")          // Hebrew: the list is on the right
         assertEquals("the list opened and the channel stayed", "Channel 1", vm.ui.value.playingChannel!!.name)
         key(KeyEvent.KEYCODE_DPAD_DOWN); run(200); key(KeyEvent.KEYCODE_DPAD_CENTER); run(400)
         assertEquals("chosen from the list", "Channel 2", vm.ui.value.playingChannel!!.name); run(300)
         key(KeyEvent.KEYCODE_DPAD_LEFT); run(300); assertEquals("the other arrow: previous channel", "Channel 1", vm.ui.value.playingChannel!!.name)
-        vm.setLanguage("en"); run(400); key(KeyEvent.KEYCODE_DPAD_LEFT); run(400); shoot("u-drawer-en"); run(400)
+        vm.setLanguage("en"); run(400); openList(KeyEvent.KEYCODE_DPAD_LEFT, "u-drawer-en")
         key(KeyEvent.KEYCODE_DPAD_RIGHT); run(300); assertEquals("only closed the list", "Channel 1", vm.ui.value.playingChannel!!.name)
         vm.setLanguage("he")
 
