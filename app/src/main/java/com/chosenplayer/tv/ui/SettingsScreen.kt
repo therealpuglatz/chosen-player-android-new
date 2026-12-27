@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.chosenplayer.tv.*
 import com.chosenplayer.tv.BuildConfig
 import com.chosenplayer.tv.i18n.Loc
+import com.chosenplayer.tv.player.ScreenRate
 import com.chosenplayer.tv.ui.components.TvActionButton
 import com.chosenplayer.tv.ui.components.TvFocusCard
 import com.chosenplayer.tv.ui.theme.*
@@ -237,6 +239,10 @@ private fun PlaybackPage(vm: AppViewModel, state: AppUiState) {
                     onClick = { vm.updatePlayerSettings { it.copy(enableTunneling = !it.enableTunneling) } }
                 )
             }
+        }
+        if (s.enableAfr) {
+            val context = LocalContext.current
+            Text(Loc.t(remember { ScreenRate.note(context) }, lang), color = TextMuted, fontSize = 12.sp)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("${Loc.t("Audio Offset", lang)}: ${s.audioOffsetMs} ms", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)

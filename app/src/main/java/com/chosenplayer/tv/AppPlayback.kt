@@ -155,6 +155,7 @@ fun AppViewModel.retryPlayback() {
 
 fun AppViewModel.onAppHidden() {
     appVisible = false
+    player.forgetScreenChange()
     telegram?.setVisible(false)
     player.pollProgress(force = true)
     saveActiveVodProgressIfNeeded()
@@ -312,6 +313,17 @@ fun AppViewModel.loadSubtitle(item: SubtitleItem) {
             ensureActive()
             _ui.value = _ui.value.copy(subtitleMessage = describe(e))
         }
+    }
+}
+
+/** Said before the screen goes black, so that it does not look like a fault. */
+internal suspend fun AppViewModel.announceScreenChange(rate: Float) {
+    val shown = if (rate % 1f == 0f) rate.toInt().toString() else rate.toString()
+    _ui.value = _ui.value.copy(screenNotice = tr("Matching the TV to {0} pictures a second. The screen goes black for a moment").replace("{0}", shown))
+    try {
+        delay(2_000L)
+    } finally {
+        _ui.value = _ui.value.copy(screenNotice = "")
     }
 }
 

@@ -14,9 +14,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.chosenplayer.tv.player.ScreenRate
 import com.chosenplayer.tv.ui.ChosenPlayerAppRoot
 import com.chosenplayer.tv.ui.components.ScaledTexts
 import com.chosenplayer.tv.ui.theme.ChosenPlayerTheme
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AppViewModel by viewModels()
@@ -27,6 +35,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         viewModel.onRequestPip = { enterPipIfSupported() }
+        followFrameRate()
         setContent {
             val state by viewModel.ui.collectAsState()
             val layoutDir = if (state.language == "he") LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -40,6 +49,29 @@ class MainActivity : ComponentActivity() {
                             vm = viewModel,
                             onConfirmExit = { finish() }
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    /** The mode is chosen in full screen, kept while anything plays, and given back when playback ends. */
+    private fun followFrameRate() {
+        val screen = ScreenRate(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(viewModel.player.frameRate, viewModel.ui) { rate, ui ->
+                    when {
+                        !ui.appSettings.enableAfr || ui.nowPlaying == null -> null
+                        ui.isFullscreen -> rate
+                        else -> 0f
+                    }
+                }.distinctUntilChanged().collectLatest { rate ->
+                    if (rate == null) screen.release()
+                    else if (rate > 0f) screen.modeFor(rate)?.let { mode ->
+                        viewModel.announceScreenChange(rate)
+                        viewModel.player.onScreenChange()
+                        screen.use(mode)
                     }
                 }
             }

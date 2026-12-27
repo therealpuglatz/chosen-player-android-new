@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -29,6 +30,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -108,7 +110,9 @@ data class PlayerUiState(
     val resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
     val quality: StreamQualityInfo = StreamQualityInfo(),
     val audioTracks: List<MediaTrackOption> = emptyList(),
-    val subtitleTracks: List<MediaTrackOption> = emptyList()
+    val subtitleTracks: List<MediaTrackOption> = emptyList(),
+    /** Above zero the subtitles come later than the file says, below zero earlier. */
+    val subtitleDelayMs: Long = 0L
 )
 
 @OptIn(UnstableApi::class)
@@ -120,6 +124,7 @@ class ChosenExoPlayer(private val context: Context) {
         const val CONNECTION_LOST = "The connection was lost"
         /** Not a standard code. Providers mostly send it when all the connections of the subscription are taken. */
         const val HTTP_REFUSED = 458
+        private val SOUND_ERRORS = listOf(PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED, PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)
         const val SERVER_REFUSED = "The server refuses to play (458)"
         private const val START_TIMEOUT_MS = 8_000L
         private const val RESTART_TIMEOUT_MS = 15_000L
@@ -127,6 +132,8 @@ class ChosenExoPlayer(private val context: Context) {
         private const val LIVE_FREEZE_MS = 12_000L
         private const val FILE_FREEZE_MS = 25_000L
         private const val LAST_PROFILE = 5
+        private const val SCREEN_CHANGE_MS = 8_000L
+        const val MAX_SUBTITLE_DELAY_MS = 120_000L
         private const val UA_CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
         fun openInExternalPlayer(context: Context, url: String, title: String): Boolean {
@@ -342,6 +349,7 @@ class ChosenExoPlayer(private val context: Context) {
     private val bufferControl = BufferControl()
 
     private val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+        .setSubtitleParserFactory(SubtitleReaders(renderersFactory.subtitleTiming))
         .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(2) {
             // Asking again at once only keeps the subscription busy, or gets the same answer: the app decides what to try
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
@@ -386,6 +394,7 @@ class ChosenExoPlayer(private val context: Context) {
     private var currentUserAgent: String = ""
     private var currentSubtitleFile: File? = null
     private var currentSubtitleLang: String = "he"
+    private var subtitleFilesOpened: Int = 0
     private var currentStartPosMs: Long = 0L
     private var retryStage: Int = 0
     private var refusals: Int = 0
@@ -521,6 +530,13 @@ class ChosenExoPlayer(private val context: Context) {
                 _state.value = _state.value.copy(isPlaying = isPlaying)
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // While the TV changes its refresh rate the sound of HDMI disappears, as if headphones were pulled out
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY && isScreenChanging) {
+                    mainHandler.postDelayed(playAfterScreenChange, 1_000L)
+                }
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
                 refreshTracks(tracks)
             }
@@ -535,6 +551,11 @@ class ChosenExoPlayer(private val context: Context) {
                 }
                 val rejected = httpCode in listOf(401, 403, 404, 405)
                 val connectionProblem = isConnectionProblem(error, httpCode)
+                if (hasPlayed && isScreenChanging && error.errorCode in SOUND_ERRORS) {
+                    currentStartPosMs = resumePositionMs()
+                    launch(profileFor(retryStage) ?: profileFor(0)!!)
+                    return
+                }
                 if (hasPlayed) {
                     // It worked until now, so the address and headers are right: connect again instead of trying others
                     if (rejected && askForFreshLink(httpCode)) return
@@ -580,15 +601,63 @@ class ChosenExoPlayer(private val context: Context) {
         renderersFactory.preferSoftwareVideo = settings.decoderMode == "software"
         renderersFactory.audioDelayMs = settings.audioOffsetMs
 
-        // AFR (Auto Frame Rate)
-        exoPlayer.videoChangeFrameRateStrategy = if (settings.enableAfr) {
-            C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
-        } else {
-            C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+        // ExoPlayer changes the rate only on screens that do it without going black, and over HDMI almost none do.
+        // The app measures the rate here, and ScreenRate changes the mode of the screen.
+        exoPlayer.videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+        tunneling = settings.enableTunneling
+        if (settings.enableAfr != measuresFrameRate) {
+            measuresFrameRate = settings.enableAfr
+            forgetFrameRate()
+            if (measuresFrameRate) exoPlayer.setVideoFrameMetadataListener(frameListener)
+            else exoPlayer.clearVideoFrameMetadataListener(frameListener)
+            refreshTracks(exoPlayer.currentTracks)
         }
 
         // Sound that the TV or the amplifier can decode (AC3, DTS) is passed to them as it is, without a setting
         trackSelector.parameters = trackSelector.buildUponParameters().setTunnelingEnabled(settings.enableTunneling).build()
+    }
+
+    // ==================== FRAME RATE ====================
+
+    private val _frameRate = MutableStateFlow(0f)
+
+    /** Pictures a second of the video that plays. Zero until it is known, and when the setting is off. */
+    val frameRate: StateFlow<Float> = _frameRate
+
+    private var measuresFrameRate = false
+    private var tunneling = false
+    @Volatile private var meter = FrameRateMeter()
+
+    private val frameListener = VideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
+        val used = meter
+        val rate = used.add(presentationTimeUs) ?: return@VideoFrameMetadataListener
+        mainHandler.post { if (used === meter && measuresFrameRate) onFrameRate(rate) }
+    }
+
+    private fun onFrameRate(rate: Float) {
+        if (_frameRate.value == rate) return
+        _frameRate.value = rate
+        _state.value = _state.value.copy(quality = _state.value.quality.copy(fps = rate))
+    }
+
+    private fun forgetFrameRate() {
+        meter = FrameRateMeter()
+        _frameRate.value = 0f
+    }
+
+    private var screenChangeUntilMs = 0L
+    private val isScreenChanging: Boolean get() = SystemClock.elapsedRealtime() < screenChangeUntilMs
+    private val playAfterScreenChange = Runnable { if (currentUrl.isNotBlank() && hasPicture) exoPlayer.play() }
+
+    /** The TV is about to go black for a moment. */
+    fun onScreenChange() {
+        screenChangeUntilMs = SystemClock.elapsedRealtime() + SCREEN_CHANGE_MS
+    }
+
+    /** The viewer left: nothing may start to play by itself. */
+    fun forgetScreenChange() {
+        screenChangeUntilMs = 0L
+        mainHandler.removeCallbacks(playAfterScreenChange)
     }
 
     private fun httpCodeOf(error: Throwable?): Int? {
@@ -687,6 +756,8 @@ class ChosenExoPlayer(private val context: Context) {
         exoPlayer.playWhenReady = true
         currentUrl = ""
         currentSubtitleFile = null
+        setSubtitleDelay(0L)
+        forgetFrameRate()
         currentStartPosMs = startPositionMs
         retryStage = 0
         refusals = 0
@@ -755,6 +826,8 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     private fun launch(profile: RequestProfile) {
+        meter = FrameRateMeter()
+        renderersFactory.subtitleTiming.lines = null
         useNativeHttp = profile.useNative
         val cleanHeaders = HashMap<String, String>()
         profile.headers.forEach { (k, v) -> if (v.isNotBlank()) cleanHeaders[k] = v }
@@ -783,6 +856,7 @@ class ChosenExoPlayer(private val context: Context) {
                 MimeTypes.APPLICATION_SUBRIP
             }
             val subCfg = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(externalSubtitleFile))
+                .setId(SubtitleReaders.FILE_ID + ++subtitleFilesOpened)
                 .setMimeType(mime)
                 .setLanguage(currentSubtitleLang)
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
@@ -804,10 +878,19 @@ class ChosenExoPlayer(private val context: Context) {
         currentStartPosMs = resumePositionMs()
         currentSubtitleFile = file
         currentSubtitleLang = language
+        setSubtitleDelay(0L)
         launch(profileFor(retryStage) ?: return)
     }
 
+    /** Until another video or another subtitle file is opened. */
+    fun setSubtitleDelay(delayMs: Long) {
+        val delay = delayMs.coerceIn(-MAX_SUBTITLE_DELAY_MS, MAX_SUBTITLE_DELAY_MS)
+        renderersFactory.subtitleTiming.delayMs = delay
+        if (_state.value.subtitleDelayMs != delay) _state.value = _state.value.copy(subtitleDelayMs = delay)
+    }
+
     fun togglePlayPause() {
+        mainHandler.removeCallbacks(playAfterScreenChange)
         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
     }
 
@@ -901,7 +984,7 @@ class ChosenExoPlayer(private val context: Context) {
                             q = q.copy(
                                 width = if (fmt.width > 0) fmt.width else q.width,
                                 height = if (fmt.height > 0) fmt.height else q.height,
-                                fps = if (fmt.frameRate > 0f) fmt.frameRate else q.fps,
+                                fps = _frameRate.value.takeIf { it > 0f } ?: if (fmt.frameRate > 0f) fmt.frameRate else q.fps,
                                 videoCodec = (fmt.sampleMimeType ?: "").substringAfter('/').uppercase(Locale.ROOT)
                             )
                         }
@@ -920,9 +1003,12 @@ class ChosenExoPlayer(private val context: Context) {
             }
         }
         _state.value = _state.value.copy(quality = q, audioTracks = audio, subtitleTracks = subs)
+        // With tunneling the pictures do not pass through the app, so only what the file declares is known
+        if (measuresFrameRate && tunneling) standardRate(q.fps)?.let { onFrameRate(it) }
     }
 
     fun release() {
+        mainHandler.removeCallbacks(playAfterScreenChange)
         notifyTapIfChannelChanged("")
         activeLiveChannelKey = ""
         cancelStallWatchdog()

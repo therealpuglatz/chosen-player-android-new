@@ -253,6 +253,23 @@ fun ChosenPlayerAppRoot(
             )
         }
 
+        if (state.isFullscreen && state.screenNotice.isNotBlank()) {
+            Text(
+                text = state.screenNotice,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 26.dp)
+                    .widthIn(max = 620.dp)
+                    .background(NavyDeep.copy(alpha = 0.94f), RoundedCornerShape(12.dp))
+                    .border(1.dp, RoyalGold.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 18.dp, vertical = 11.dp)
+            )
+        }
+
         // Layer 4: Animated Fullscreen Launch Splash Screen (Fix #11)
         if (state.showSplash) {
             LaunchSplashScreen(onFinished = { vm.dismissSplash() })

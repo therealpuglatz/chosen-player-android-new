@@ -1,6 +1,7 @@
 package com.chosenplayer.tv.player
 
 import android.content.Context
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
@@ -16,6 +17,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -83,6 +85,8 @@ class TunedRenderersFactory(context: Context) : DefaultRenderersFactory(context)
     /** Above zero the sound is heard later, below zero earlier. Works at once. */
     @Volatile var audioDelayMs: Int = 0
 
+    val subtitleTiming = SubtitleTiming()
+
     init {
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
         setEnableDecoderFallback(true)
@@ -95,6 +99,13 @@ class TunedRenderersFactory(context: Context) : DefaultRenderersFactory(context)
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? {
         val sink = super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams) ?: return null
         return DelayedAudioSink(sink) { audioDelayMs * 1_000L }
+    }
+
+    override fun buildTextRenderers(context: Context, output: TextOutput, outputLooper: Looper, extensionRendererMode: Int, out: ArrayList<Renderer>) {
+        val gate = LinesGate(output)
+        val usual = ArrayList<Renderer>()
+        super.buildTextRenderers(context, gate, outputLooper, extensionRendererMode, usual)
+        usual.mapTo(out) { ShiftedTextRenderer(it, gate, outputLooper, subtitleTiming) }
     }
 }
 

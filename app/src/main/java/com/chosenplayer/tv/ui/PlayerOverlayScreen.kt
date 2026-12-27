@@ -236,6 +236,7 @@ fun FullscreenControlsOverlay(
     var showVodOsd by remember { mutableStateOf(false) }
     var vodOsdNonce by remember { mutableIntStateOf(0) }
     var showTracksDialog by remember { mutableStateOf(false) }
+    var showTiming by remember { mutableStateOf(false) }
     var dialDigits by remember { mutableStateOf("") }
 
     LaunchedEffect(dialDigits) {
@@ -285,7 +286,15 @@ fun FullscreenControlsOverlay(
 
     // The buttons would take the OK key that tries again
     LaunchedEffect(pState.errorMessage) {
-        if (pState.errorMessage != null) showVodOsd = false
+        if (pState.errorMessage != null) {
+            showVodOsd = false
+            showTiming = false
+        }
+    }
+
+    val hasSubtitles = !pState.isLive && pState.subtitleTracks.any { it.selected }
+    LaunchedEffect(hasSubtitles) {
+        if (!hasSubtitles) showTiming = false
     }
 
     // Auto-hide VOD/Series OSD after 6.5s
@@ -300,8 +309,8 @@ fun FullscreenControlsOverlay(
     // - Live TV with drawer closed -> focus root (clean video, D-Pad Left opens channel drawer, Up/Down zaps)
     // - Live TV with drawer open -> focus active channel or active category
     // - VOD / Series with OSD open -> focus PAUSE button first (Fix #10: 1st OK shows OSD on Pause, 2nd OK pauses!)
-    LaunchedEffect(pState.isLive, drawerMode, showVodOsd, showTracksDialog) {
-        if (showTracksDialog) return@LaunchedEffect
+    LaunchedEffect(pState.isLive, drawerMode, showVodOsd, showTracksDialog, showTiming) {
+        if (showTracksDialog || showTiming) return@LaunchedEffect
         delay(55)
         if (pState.isLive) {
             when (drawerMode) {
@@ -341,7 +350,7 @@ fun FullscreenControlsOverlay(
     val awayFromDrawer = if (isRtl) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
 
     val rootFocusable = (pState.isLive && drawerMode == FullscreenDrawerMode.NONE && !showTracksDialog) ||
-        (!pState.isLive && !showVodOsd && !showTracksDialog)
+        (!pState.isLive && !showVodOsd && !showTracksDialog && !showTiming)
 
     Box(
         modifier = Modifier
@@ -357,6 +366,12 @@ fun FullscreenControlsOverlay(
                 if (isRetryKey && rootFocusable && pState.errorMessage != null) {
                     vm.retryPlayback()
                     true
+                } else if (showTiming) {
+                    when (kc) {
+                        KeyEvent.KEYCODE_BACK -> { showTiming = false; true }
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { chosenPlayer.togglePlayPause(); true }
+                        else -> false
+                    }
                 } else if (pState.isLive) {
                     // ==================== LIVE TV FULLSCREEN REMOTE CONTROL ====================
                     when (kc) {
@@ -1055,6 +1070,12 @@ fun FullscreenControlsOverlay(
                         accentColor = NavySurface,
                         onClick = { onOpenSubtitles(); vodOsdNonce++ }
                     )
+                    if (hasSubtitles) TvActionButton(
+                        text = Loc.t("Subtitle Timing", lang),
+                        icon = Icons.Default.Timer,
+                        accentColor = if (pState.subtitleDelayMs != 0L) TurqAccent else NavySurface,
+                        onClick = { showVodOsd = false; showTiming = true }
+                    )
                     TvActionButton(
                         text = Loc.t("Audio & Video", lang),
                         icon = Icons.Default.Tune,
@@ -1095,6 +1116,16 @@ fun FullscreenControlsOverlay(
                     letterSpacing = 3.sp
                 )
             }
+        }
+
+        if (showTiming) {
+            SubtitleTimingBar(
+                delayMs = pState.subtitleDelayMs,
+                lang = lang,
+                onChange = { chosenPlayer.setSubtitleDelay(it) },
+                onDone = { showTiming = false },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
 
         if (showTracksDialog) {
