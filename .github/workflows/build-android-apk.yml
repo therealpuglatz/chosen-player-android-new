@@ -289,5 +289,8 @@ jobs:
             echo "::error::Version $VERSION is already published. Raise versionCode and versionName in app/build.gradle.kts."
             exit 1
           fi
+          # The same file under a name that never changes: the code for the Downloader app leads to
+          # releases/latest/download/ChosenPlayer-AndroidTV.apk and cannot be edited later
+          cp "ChosenPlayer-AndroidTV-v$VERSION.apk" ChosenPlayer-AndroidTV.apk
           gh release create "v$VERSION" *.apk --target "$GITHUB_SHA" --latest \
             --title "Chosen Player Android TV $VERSION" --generate-notes
