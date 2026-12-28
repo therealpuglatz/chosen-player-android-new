@@ -39,7 +39,7 @@ class AppStorage(private val context: Context) {
     fun loadFavorites(): Set<String> = readOrDefault("favorites.json", emptySet())
     fun saveFavorites(favs: Set<String>) = write("favorites.json", favs)
 
-    fun loadSettings(): AppSettings = readOrDefault("settings.json", AppSettings())
+    fun loadSettings(): AppSettings = readOrDefault("settings.json", AppSettings()).withDefaultTheme()
     fun saveSettings(settings: AppSettings) = write("settings.json", settings)
 
     fun loadEpgOverrides(): Map<String, EpgOverride> = readOrDefault("epg-overrides.json", emptyMap())
@@ -60,6 +60,9 @@ class AppStorage(private val context: Context) {
 
     fun loadWatchProgress(): Map<String, WatchProgressEntry> = readOrDefault("watch-progress.json", emptyMap())
     fun saveWatchProgress(map: Map<String, WatchProgressEntry>) = write("watch-progress.json", map)
+
+    fun loadArchivePlace(): ArchivePlace = readOrDefault("archive-place.json", ArchivePlace())
+    fun saveArchivePlace(place: ArchivePlace) = write("archive-place.json", place)
 
     fun loadWatchedEpisodes(): Set<String> = readOrDefault("watched-episodes.json", emptySet())
     fun saveWatchedEpisodes(set: Set<String>) = write("watched-episodes.json", set)

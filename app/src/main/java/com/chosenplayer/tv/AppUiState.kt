@@ -75,7 +75,7 @@ data class AppUiState(
     val pinDialogMode: String = "", // "set_pin" or "unlock"
     val pinError: String = "",
     val parentalUnlocked: Boolean = false,
-    val themeId: String = "coronation",
+    val themeId: String = "obsidian",
     val appSettings: AppSettings = AppSettings(),
     // v2.0 Custom Groups, Hidden, History, Watch Progress, Watchlist, Sleep Timer, Backup
     val customGroups: List<CustomGroup> = emptyList(),

@@ -29,6 +29,7 @@ internal fun AppViewModel.startPlaying(target: NowPlaying, startPositionMs: Long
         providers[target.serverId]?.type == SourceType.STALKER
     ) 300L else 0L
     reconnect.reset()
+    if (target is NowPlaying.Live) forgetArchivePlace()
     freshLinkTried = false
     reconnectsBesideRecording = 0
     resumeOnReturn = false
@@ -79,7 +80,7 @@ internal suspend fun AppViewModel.resolveStream(target: NowPlaying): Pair<String
         is NowPlaying.Radio -> prov.resolveRadioUrl(target.station)
         is NowPlaying.Movie -> prov.resolveVodUrl(target.item)
         is NowPlaying.Episode -> prov.resolveEpisodeUrl(target.episode)
-        is NowPlaying.Catchup -> prov.resolveCatchupUrl(target.channel, target.program.original())
+        is NowPlaying.Catchup -> prov.resolveCatchupUrl(target.channel, target.program.original().let { it.copy(startUtcMs = it.startUtcMs + target.skippedMs) })
             ?: throw IllegalStateException("Catchup URL not supported by this server")
         is NowPlaying.Recording -> error("handled above")
     }

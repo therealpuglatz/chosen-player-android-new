@@ -13,6 +13,7 @@ import java.util.Locale
 
 fun AppViewModel.saveActiveVodProgressIfNeeded() {
     val target = _ui.value.nowPlaying
+    if (target is NowPlaying.Catchup) keepArchivePlace(target)
     if (target !is NowPlaying.Movie && target !is NowPlaying.Episode) return
     val prog = player.progress.value
     if (prog.positionMs < 10_000L) return

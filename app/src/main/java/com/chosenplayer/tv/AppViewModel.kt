@@ -81,7 +81,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal val pastPrograms = ConcurrentHashMap<String, PastPrograms>()
     internal var epgSyncJob: Job? = null
     internal var liveCategoryLoadJob: Job? = null
-    internal var pendingStartupChannel: Pair<ChannelItem, Boolean>? = null
+    internal var openAfterSplash: (() -> Unit)? = null
+    internal var archivePlace = ArchivePlace()
     internal var activeLiveList: List<ChannelItem> = emptyList()
     internal var afterPin: (() -> Unit)? = null
     internal var afterConfirm: (() -> Unit)? = null
@@ -114,6 +115,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val startupServerId = settings.lastServerId
             .takeIf { it.isNotBlank() && savedServers.any { s -> s.id == it } }
 
+        archivePlace = storage.loadArchivePlace()
         applyAppThemePreset(settings.themeId)
         player.applySettings(settings)
         recorder.customDirPath = settings.recordingFolderPath
@@ -134,6 +136,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         player.onLinkRejected = { httpCode -> openFreshLink(httpCode) }
         player.onConnectionLost = { hadPlayed, refused -> scheduleReconnect(hadPlayed, refused) }
+        player.onStartIgnored = { wantedMs -> viewModelScope.launch(Dispatchers.Main) { beginArchiveLater(wantedMs) } }
         player.onReady = { reconnect.onPlaying(SystemClock.elapsedRealtime()) }
         val loadedGroups = storage.loadCustomGroups()
         val loadedHiddenCats = storage.loadHiddenCategories()
@@ -224,11 +227,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissSplash() {
         if (!_ui.value.showSplash) return
         _ui.value = _ui.value.copy(showSplash = false)
-        val pending = pendingStartupChannel
-        pendingStartupChannel = null
-        if (pending != null) {
-            playChannel(pending.first, goFullscreen = pending.second)
-        }
+        val open = openAfterSplash
+        openAfterSplash = null
+        open?.invoke()
     }
 
     /** The Back button, when no dialog is open. */
@@ -282,7 +283,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setTheme(themeId: String) {
         applyAppThemePreset(themeId)
         val cur = storage.loadSettings()
-        storage.saveSettings(cur.copy(themeId = themeId))
+        storage.saveSettings(cur.copy(themeId = themeId, themeChosenByUser = true))
         _ui.value = _ui.value.copy(themeId = themeId)
     }
 

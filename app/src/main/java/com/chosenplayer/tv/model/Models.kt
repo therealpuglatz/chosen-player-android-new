@@ -283,7 +283,8 @@ data class AppSettings(
     val lastServerId: String = "",
     val lastChannelByServer: Map<String, String> = emptyMap(),
     val lastCategoryByServer: Map<String, String> = emptyMap(),
-    val themeId: String = "coronation",
+    val themeId: String = "obsidian",
+    val themeChosenByUser: Boolean = false,
     // v2.0 Player & Power-User settings
     val bufferSize: String = "medium", // small, medium, large
     val decoderMode: String = "hardware", // hardware, software
@@ -311,6 +312,19 @@ data class AppSettings(
     val remoteRightAction: String = "previous_channel", // previous_channel, epg_info, pip
     val remoteLeftAction: String = "channel_drawer",    // channel_drawer, previous_channel
     val customXmltvUrls: List<String> = emptyList()
+) {
+    /** Up to 2.26 the default was Coronation, and it was saved also when nobody chose it. */
+    fun withDefaultTheme(): AppSettings =
+        if (!themeChosenByUser && themeId == "coronation") copy(themeId = "obsidian") else this
+}
+
+/** The program of the archive that was watched last, until a live channel is watched after it. */
+@Serializable
+data class ArchivePlace(
+    val serverId: String = "",
+    val channelId: String = "",
+    val program: EpgProgram = EpgProgram(0L, 0L, ""),
+    val positionMs: Long = 0L
 )
 
 @Serializable

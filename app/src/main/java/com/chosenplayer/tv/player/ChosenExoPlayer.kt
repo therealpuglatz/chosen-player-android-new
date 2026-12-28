@@ -389,6 +389,8 @@ class ChosenExoPlayer(private val context: Context) {
     /** The stream stopped. Returns true when the app will start it again. */
     var onConnectionLost: ((hadPlayed: Boolean, refused: Boolean) -> Boolean)? = null
     var onReady: (() -> Unit)? = null
+    /** The server cannot open the item in the middle, so it plays from its beginning. */
+    var onStartIgnored: ((wantedMs: Long) -> Unit)? = null
 
     private var currentHeaders: Map<String, String> = emptyMap()
     private var currentUserAgent: String = ""
@@ -486,7 +488,8 @@ class ChosenExoPlayer(private val context: Context) {
                 when (playbackState) {
                     Player.STATE_READY -> {
                         cancelStallWatchdog()
-                        if (!hasPicture) {
+                        val opened = !hasPicture
+                        if (opened) {
                             hasPicture = true
                             hasPlayed = true
                             refusals = 0
@@ -496,6 +499,9 @@ class ChosenExoPlayer(private val context: Context) {
                             _state.value = _state.value.copy(errorMessage = null, isReconnecting = false, isRefused = false)
                         }
                         onReady?.invoke()
+                        if (opened && !_state.value.isLive && currentStartPosMs > 0L && !exoPlayer.isCurrentMediaItemSeekable) {
+                            onStartIgnored?.invoke(currentStartPosMs)
+                        }
                     }
                     Player.STATE_BUFFERING -> if (hasPicture) armStallWatchdog(freezeTimeoutMs())
                     else -> cancelStallWatchdog()

@@ -47,8 +47,8 @@ enum class AppThemePreset(
 ) {
     OBSIDIAN(
         id = "obsidian",
-        titleEn = "Obsidian (Vesper Dark)",
-        titleHe = "אובסידיאן (כהה בסגנון Vesper)",
+        titleEn = "Obsidian (Deep Dark)",
+        titleHe = "אובסידיאן (כהה עמוק)",
         subtitleEn = "Charcoal Graphite & Crimson Glow",
         subtitleHe = "גרפיט כהה קריא במיוחד והדגשות ארגמן",
         swatches = listOf(Color(0xFF12141B), Color(0xFF262A38), Color(0xFFE1485C)),
@@ -80,8 +80,8 @@ enum class AppThemePreset(
     ),
     CORONATION(
         id = "coronation",
-        titleEn = "Coronation (Default)",
-        titleHe = "הכתרה (ברירת מחדל)",
+        titleEn = "Coronation",
+        titleHe = "הכתרה",
         subtitleEn = "Slate Teal & Royal Gold",
         subtitleHe = "טורקיז-צפחה וזהב מלכותי",
         swatches = listOf(Color(0xFF273947), Color(0xFF17A59D), Color(0xFFF6CE6E)),
@@ -242,11 +242,11 @@ enum class AppThemePreset(
 
     companion object {
         fun fromId(id: String?): AppThemePreset =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CORONATION
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: OBSIDIAN
     }
 }
 
-var activeThemePreset by mutableStateOf(AppThemePreset.CORONATION)
+var activeThemePreset by mutableStateOf(AppThemePreset.OBSIDIAN)
     private set
 
 fun applyAppThemePreset(themeId: String?) {

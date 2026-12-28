@@ -235,7 +235,8 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
 
             if (autoOpenLastChannel && liveChs.isNotEmpty()) {
                 _ui.value = _ui.value.copy(section = MainSection.LIVE_TV)
-                val targetCh = lastCh ?: liveChs.first()
+                val archiveCh = archiveChannelToResume(serverId, liveChs)
+                val targetCh = archiveCh ?: lastCh ?: liveChs.first()
                 val wantFullscreen = lastCh != null
                 val recording = recorder.active.value
                 if (needsPin(targetCh)) {
@@ -245,11 +246,16 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
                     // A second connection could cut the recording, so watching starts only when the viewer asks for it
                     selectChannel(targetCh)
                     showBanner("Recording...", recording.channelName)
-                } else if (_ui.value.showSplash) {
-                    pendingStartupChannel = targetCh to wantFullscreen
                 } else {
-                    if (!wantFullscreen) selectChannel(targetCh)
-                    playChannel(targetCh, goFullscreen = wantFullscreen)
+                    val open = {
+                        if (archiveCh != null) {
+                            playCatchupProgram(archiveCh, archivePlace.program, archivePlace.positionMs)
+                        } else {
+                            if (!wantFullscreen) selectChannel(targetCh)
+                            playChannel(targetCh, goFullscreen = wantFullscreen)
+                        }
+                    }
+                    if (_ui.value.showSplash) openAfterSplash = open else open()
                 }
             }
 

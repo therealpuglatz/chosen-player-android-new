@@ -112,14 +112,16 @@ internal fun AppViewModel.applyRestoredBackup(bundle: BackupBundle): Boolean {
         ?: bundle.servers.firstOrNull()?.id
     val complete = storage.applyBackup(bundle)
 
-    applyAppThemePreset(bundle.settings.themeId)
+    forgetArchivePlace()
+    val themeId = bundle.settings.withDefaultTheme().themeId
+    applyAppThemePreset(themeId)
     player.applySettings(bundle.settings)
     recorder.customDirPath = bundle.settings.recordingFolderPath
     epgEngine.replaceManualOverrides(bundle.epgOverrides)
     epgEngine.setCustomXmltvUrls(bundle.settings.customXmltvUrls)
     _ui.value = _ui.value.copy(
         appSettings = bundle.settings,
-        themeId = bundle.settings.themeId,
+        themeId = themeId,
         language = bundle.settings.language,
         favorites = bundle.favorites,
         customGroups = bundle.customGroups,

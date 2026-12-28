@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.epg.SearchQuery
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.player.NowPlaying
+import com.chosenplayer.tv.sources.XtreamProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -47,7 +48,7 @@ fun AppViewModel.openCatchupForChannel(channel: ChannelItem) {
     val res = epgEngine.resolve(offset, channel)
     val now = System.currentTimeMillis()
     val serverShiftMs = offset * 60_000L
-    val archiveHorizonMs = (channel.archiveHours.takeIf { it > 0 } ?: 72) * 3_600_000L
+    val archiveHorizonMs = archiveReachMs(channel)
     val xmltvPast = res.programs
         .filter {
             !com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderProgramTitle(it.title) &&
@@ -111,16 +112,67 @@ fun AppViewModel.closeCatchupDialog() {
     _ui.value = _ui.value.copy(showCatchupDialog = false, catchupLoading = false)
 }
 
-fun AppViewModel.playCatchupProgram(channel: ChannelItem, program: EpgProgram) {
+fun AppViewModel.playCatchupProgram(channel: ChannelItem, program: EpgProgram, startPositionMs: Long = 0L) {
     if (channel.serverId !in providers) return
-    if (askPin(needsPin(channel)) { playCatchupProgram(channel, program) }) return
-    startPlaying(NowPlaying.Catchup(channel, program))
+    if (askPin(needsPin(channel)) { playCatchupProgram(channel, program, startPositionMs) }) return
+    startPlaying(NowPlaying.Catchup(channel, program), startPositionMs)
     _ui.value = _ui.value.copy(
         showCatchupDialog = false,
         previewingChannelKey = null,
         isFullscreen = true
     )
+    if (startPositionMs > 10_000L) {
+        _ui.value = _ui.value.copy(statusBanner = "▶ ${tr("Resume")}: ${program.title} (${formatResumeClock(startPositionMs)})")
+    }
 }
+
+// ==================== THE PROGRAM THAT WAS STOPPED IN THE MIDDLE ====================
+
+internal fun archiveReachMs(channel: ChannelItem): Long = (channel.archiveHours.takeIf { it > 0 } ?: 72) * 3_600_000L
+
+/** Remembers where the viewer is, so that the app opens there next time. A program that was seen to its end is forgotten. */
+internal fun AppViewModel.keepArchivePlace(target: NowPlaying.Catchup) {
+    // A program that never opened must not replace the one that was really watched
+    if (!player.hasPlayed) return
+    val prog = player.progress.value
+    val position = target.skippedMs + prog.positionMs
+    val length = if (prog.durationMs > 0L) target.skippedMs + prog.durationMs else target.program.endUtcMs - target.program.startUtcMs
+    if (length - position < ARCHIVE_END_MS) {
+        forgetArchivePlace()
+        return
+    }
+    saveArchivePlace(ArchivePlace(target.serverId, target.channel.id, target.program, position))
+    val settings = storage.loadSettings()
+    if (settings.lastServerId != target.serverId) storage.saveSettings(settings.copy(lastServerId = target.serverId))
+}
+
+internal fun AppViewModel.forgetArchivePlace() = saveArchivePlace(ArchivePlace())
+
+private fun AppViewModel.saveArchivePlace(place: ArchivePlace) {
+    if (place == archivePlace) return
+    archivePlace = place
+    storage.saveArchivePlace(place)
+}
+
+/** The channel of the program to go on with on this server, as long as the server still keeps the program. */
+internal fun AppViewModel.archiveChannelToResume(serverId: String, channels: List<ChannelItem>): ChannelItem? {
+    if (archivePlace.serverId != serverId) return null
+    val channel = channels.firstOrNull { it.id == archivePlace.channelId } ?: return null
+    return channel.takeIf { archivePlace.program.startUtcMs > System.currentTimeMillis() - archiveReachMs(it) }
+}
+
+/** Some servers send the archive without a way to jump inside it. Xtream links say when to begin, so the link itself begins later. */
+internal fun AppViewModel.beginArchiveLater(wantedMs: Long) {
+    val target = _ui.value.nowPlaying as? NowPlaying.Catchup ?: return
+    val skipMs = wantedMs / 60_000L * 60_000L // the links know only whole minutes
+    if (skipMs == 0L || providers[target.serverId] !is XtreamProvider) return
+    val later = target.copy(skippedMs = target.skippedMs + skipMs)
+    player.prepareLoading(later.title, later.subtitle, isLive = false)
+    _ui.value = _ui.value.copy(nowPlaying = later)
+    openStream(later, 0L)
+}
+
+private const val ARCHIVE_END_MS = 60_000L
 
 // ==================== ARCHIVE (CATCHUP-ENABLED CHANNELS) ====================
 

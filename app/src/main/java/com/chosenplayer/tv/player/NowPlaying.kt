@@ -30,7 +30,8 @@ sealed class NowPlaying {
         override val isLive get() = true
     }
 
-    data class Catchup(val channel: ChannelItem, val program: EpgProgram) : NowPlaying() {
+    /** [skippedMs] is how far inside the program the link itself begins. */
+    data class Catchup(val channel: ChannelItem, val program: EpgProgram, val skippedMs: Long = 0L) : NowPlaying() {
         override val serverId get() = channel.serverId
         override val title get() = "${channel.name} · ↺"
         override val subtitle get() = program.title

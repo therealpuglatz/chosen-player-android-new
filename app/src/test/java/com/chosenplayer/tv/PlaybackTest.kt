@@ -51,6 +51,7 @@ class FakeServer {
     @Volatile var bodies = mapOf<String, String>()   // answers by the beginning of the path
     @Volatile var freeze = false          // keeps connections open without data
     @Volatile var liveSeconds = Double.MAX_VALUE  // closes a broadcast cleanly after that much material
+    @Volatile var archiveSeeks = true     // false: the archive comes without its length, so nobody can jump inside it
     private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     val base = "http://127.0.0.1:${server.localPort}"
     val movieFrames = (3600 * FPS).toInt()
@@ -82,7 +83,7 @@ class FakeServer {
                     }.toByteArray()
                     out.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(body)
                 }
-                path.startsWith("/movie") || path.startsWith("/file") -> {
+                path.startsWith("/movie") || path.startsWith("/file") || archiveSeeks && path.startsWith("/timeshift") -> {
                     val total = (if (path.startsWith("/file")) 200 else movieFrames).toLong() * FRAME
                     out.write(("HTTP/1.1 ${if (range > 0) "206 P" else "200 OK"}\r\nContent-Type: audio/aac\r\nAccept-Ranges: bytes\r\nContent-Range: bytes $range-${total - 1}/$total\r\n" +
                         "Content-Length: ${total - range}\r\nConnection: close\r\n\r\n").toByteArray())
