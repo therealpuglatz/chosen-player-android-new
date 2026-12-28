@@ -129,6 +129,7 @@ class ChosenExoPlayer(private val context: Context) {
         private const val START_TIMEOUT_MS = 8_000L
         private const val RESTART_TIMEOUT_MS = 15_000L
         private const val TELEGRAM_START_MS = 40_000L // many files keep their index at the end, and it is brought first
+        private const val JUMP_MS = 30_000L // finding a place in a transport stream takes many requests
         private const val LIVE_FREEZE_MS = 12_000L
         private const val FILE_FREEZE_MS = 25_000L
         private const val LAST_PROFILE = 5
@@ -391,6 +392,8 @@ class ChosenExoPlayer(private val context: Context) {
     var onReady: (() -> Unit)? = null
     /** The server cannot open the item in the middle, so it plays from its beginning. */
     var onStartIgnored: ((wantedMs: Long) -> Unit)? = null
+    /** The place in the middle could not be reached. [opened] is false when the item itself did not open. */
+    var onJumpFailed: ((wantedMs: Long, opened: Boolean) -> Unit)? = null
 
     private var currentHeaders: Map<String, String> = emptyMap()
     private var currentUserAgent: String = ""
@@ -409,6 +412,40 @@ class ChosenExoPlayer(private val context: Context) {
     /** The current item has already played, possibly through an earlier connection. */
     var hasPlayed: Boolean = false
         private set
+
+    // An archive program is opened from its beginning, as it is from the list, and only then the player jumps.
+    // Opened in the middle, a slow server does not find the place in the time a stream has to start.
+    private var jumpsAfterOpening = false
+    private var onlyOneTry = false
+    private var jumpToMs = 0L // above zero until the place is reached
+    private var isJumping = false
+    private var hasArrived = false // the viewer has already seen the item from the right place
+    private val jumpLimit = Runnable { failJump() }
+
+    /** There is no picture yet, or not yet from the right place. */
+    val isOpening: Boolean get() = !hasPicture || jumpToMs > 0L
+
+    private fun forgetJump() {
+        mainHandler.removeCallbacks(jumpLimit)
+        jumpToMs = 0L
+        isJumping = false
+    }
+
+    private fun failJump(opened: Boolean = true) {
+        val wantedMs = jumpToMs
+        currentStartPosMs = wantedMs
+        hasPicture = false
+        forgetJump()
+        // It worked before, so this is a connection that was lost and not a server that cannot jump
+        if (hasArrived) {
+            if (!askForReconnect()) showError(CONNECTION_LOST)
+            return
+        }
+        cancelStallWatchdog()
+        exoPlayer.stop()
+        showWaiting(reconnecting = false)
+        onJumpFailed?.invoke(wantedMs, opened)
+    }
 
     // Some playlists list ordinary files as channels. They end like a movie.
     private var liveItemIsFile: Boolean = false
@@ -434,7 +471,11 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     private fun onStallTimeout() {
-        if (!isNetwork || exoPlayer.playbackState != Player.STATE_BUFFERING) return
+        if (!isNetwork || isJumping || exoPlayer.playbackState != Player.STATE_BUFFERING) return
+        if (onlyOneTry) {
+            failJump(opened = false)
+            return
+        }
         if (hasPicture) {
             // Paused, or slow but still receiving: keep waiting
             if (!exoPlayer.playWhenReady || exoPlayer.bufferedPosition > bufferedAtStallCheckMs) {
@@ -498,9 +539,18 @@ class ChosenExoPlayer(private val context: Context) {
                         if (_state.value.errorMessage != null || _state.value.isReconnecting || _state.value.isRefused) {
                             _state.value = _state.value.copy(errorMessage = null, isReconnecting = false, isRefused = false)
                         }
-                        onReady?.invoke()
-                        if (opened && !_state.value.isLive && currentStartPosMs > 0L && !exoPlayer.isCurrentMediaItemSeekable) {
-                            onStartIgnored?.invoke(currentStartPosMs)
+                        onlyOneTry = false
+                        if (opened && jumpToMs > 0L && exoPlayer.isCurrentMediaItemSeekable) {
+                            isJumping = true
+                            mainHandler.postDelayed(jumpLimit, JUMP_MS)
+                            exoPlayer.seekTo(jumpToMs)
+                        } else {
+                            forgetJump()
+                            hasArrived = true
+                            onReady?.invoke()
+                            if (opened && !_state.value.isLive && currentStartPosMs > 0L && !exoPlayer.isCurrentMediaItemSeekable) {
+                                onStartIgnored?.invoke(currentStartPosMs)
+                            }
                         }
                     }
                     Player.STATE_BUFFERING -> if (hasPicture) armStallWatchdog(freezeTimeoutMs())
@@ -549,6 +599,10 @@ class ChosenExoPlayer(private val context: Context) {
 
             override fun onPlayerError(error: PlaybackException) {
                 cancelStallWatchdog()
+                if (isJumping || onlyOneTry) {
+                    failJump(opened = isJumping)
+                    return
+                }
                 val httpCode = httpCodeOf(error.cause)
                 if (httpCode == HTTP_REFUSED) {
                     refusals++
@@ -747,11 +801,23 @@ class ChosenExoPlayer(private val context: Context) {
     /** Where to continue the current item if it has to be opened again. */
     fun resumePositionMs(): Long = when {
         _state.value.isLive && !liveItemIsFile -> 0L
+        jumpToMs > 0L -> jumpToMs
         hasPicture -> exoPlayer.currentPosition.coerceAtLeast(0L)
         else -> currentStartPosMs
     }
 
-    fun prepareLoading(title: String, subtitle: String, isLive: Boolean, liveChannelKey: String = "", startPositionMs: Long = 0L) {
+    /**
+     * [jumpsAfterOpening]: open the item from its beginning and then go to [startPositionMs].
+     * [onlyOneTry]: the server is known to work, so ask in the way that worked, and do not insist if this does not open.
+     */
+    fun prepareLoading(
+        title: String, subtitle: String, isLive: Boolean, liveChannelKey: String = "", startPositionMs: Long = 0L,
+        jumpsAfterOpening: Boolean = false, onlyOneTry: Boolean = false
+    ) {
+        forgetJump()
+        this.jumpsAfterOpening = jumpsAfterOpening
+        this.onlyOneTry = onlyOneTry
+        hasArrived = false
         val nextKey = if (isLive) liveChannelKey else ""
         notifyTapIfChannelChanged(nextKey)
         activeLiveChannelKey = nextKey
@@ -765,7 +831,7 @@ class ChosenExoPlayer(private val context: Context) {
         setSubtitleDelay(0L)
         forgetFrameRate()
         currentStartPosMs = startPositionMs
-        retryStage = 0
+        if (!onlyOneTry) retryStage = 0
         refusals = 0
         hasPicture = false
         hasPlayed = false
@@ -789,6 +855,7 @@ class ChosenExoPlayer(private val context: Context) {
     fun showError(message: String) {
         notifyTapIfChannelChanged("")
         cancelStallWatchdog()
+        forgetJump()
         waitingForApp = false
         exoPlayer.stop()
         _state.value = _state.value.copy(
@@ -827,7 +894,7 @@ class ChosenExoPlayer(private val context: Context) {
         currentUserAgent = customUserAgent.trim()
         currentStartPosMs = startPositionMs
         // After a refusal also the way of asking changes, in case that is what the server does not like
-        if (!hasPlayed) retryStage = refusals % 3
+        if (!hasPlayed && !onlyOneTry) retryStage = refusals % 3
         launch(profileFor(retryStage) ?: profileFor(0)!!)
     }
 
@@ -873,10 +940,12 @@ class ChosenExoPlayer(private val context: Context) {
         hasPicture = false
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
-        exoPlayer.setMediaItem(itemBuilder.build(), currentStartPosMs)
+        forgetJump()
+        if (jumpsAfterOpening) jumpToMs = currentStartPosMs
+        exoPlayer.setMediaItem(itemBuilder.build(), if (jumpToMs > 0L) 0L else currentStartPosMs)
         exoPlayer.prepare()
         _state.value = _state.value.copy(isBuffering = true, errorMessage = null)
-        armStallWatchdog(if (isTelegram) TELEGRAM_START_MS else if (hasPlayed) RESTART_TIMEOUT_MS else START_TIMEOUT_MS)
+        armStallWatchdog(if (isTelegram) TELEGRAM_START_MS else if (hasPlayed || onlyOneTry) RESTART_TIMEOUT_MS else START_TIMEOUT_MS)
     }
 
     fun attachExternalSubtitle(file: File, language: String = "he") {
@@ -901,10 +970,17 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     fun seekBy(deltaMs: Long) {
+        if (jumpToMs > 0L && !isJumping) { // still opening from the beginning
+            jumpToMs = (jumpToMs + deltaMs).coerceAtLeast(0L)
+            currentStartPosMs = jumpToMs
+            _progress.value = _progress.value.copy(positionMs = jumpToMs)
+            return
+        }
         val dur = readSafeDurationMs()
         val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
         val target = if (dur > 0L) (cur + deltaMs).coerceIn(0L, dur) else (cur + deltaMs).coerceAtLeast(0L)
         exoPlayer.seekTo(target)
+        if (isJumping) jumpToMs = target.coerceAtLeast(1L)
         if (!hasPicture) currentStartPosMs = target
         pollProgress(force = true)
     }
@@ -913,6 +989,7 @@ class ChosenExoPlayer(private val context: Context) {
         notifyTapIfChannelChanged("")
         activeLiveChannelKey = ""
         cancelStallWatchdog()
+        forgetJump()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         waitingForApp = false
@@ -926,6 +1003,9 @@ class ChosenExoPlayer(private val context: Context) {
     fun closeConnection() {
         notifyTapIfChannelChanged("")
         cancelStallWatchdog()
+        // The place itself is kept, for opening the item again
+        mainHandler.removeCallbacks(jumpLimit)
+        isJumping = false
         waitingForApp = false
         exoPlayer.stop()
         _state.value = _state.value.copy(isPlaying = false, isBuffering = false, isReconnecting = false, isRefused = false)
@@ -958,7 +1038,7 @@ class ChosenExoPlayer(private val context: Context) {
 
     fun pollProgress(force: Boolean = false) {
         if (!force && (_state.value.isLive || !exoPlayer.isPlaying)) return
-        if (!hasPicture || exoPlayer.mediaItemCount == 0) return
+        if (!hasPicture || jumpToMs > 0L || exoPlayer.mediaItemCount == 0) return
         val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
         val dur = readSafeDurationMs()
         val cur = _progress.value

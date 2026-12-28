@@ -137,6 +137,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         player.onLinkRejected = { httpCode -> openFreshLink(httpCode) }
         player.onConnectionLost = { hadPlayed, refused -> scheduleReconnect(hadPlayed, refused) }
         player.onStartIgnored = { wantedMs -> viewModelScope.launch(Dispatchers.Main) { beginArchiveLater(wantedMs) } }
+        player.onJumpFailed = { wantedMs, opened -> viewModelScope.launch(Dispatchers.Main) { onArchiveJumpFailed(wantedMs, opened) } }
         player.onReady = { reconnect.onPlaying(SystemClock.elapsedRealtime()) }
         val loadedGroups = storage.loadCustomGroups()
         val loadedHiddenCats = storage.loadHiddenCategories()

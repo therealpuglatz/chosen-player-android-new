@@ -40,6 +40,39 @@ private val frame = ByteArray(FRAME).also {
     it[5] = (((FRAME and 7) shl 5) or 0x1F).toByte(); it[6] = 0xFC.toByte()
 }
 
+/** The same sound in an MPEG transport stream, as servers really send their archive. Every frame takes [SIZE] bytes, so any place in an hour can be made when it is asked for. */
+private object Broadcast {
+    private const val PACKETS = 25
+    const val SIZE = PACKETS * 188
+    const val LENGTH = (3600 * FPS).toLong() * SIZE
+    private const val PMT = 0x100; private const val SOUND = 0x101
+    private val payload = byteArrayOf(0, 0, 1, 0xC0.toByte(), 0, 0, 0x80.toByte(), 0x80.toByte(), 5, 0, 0, 0, 0, 0) + frame
+
+    private fun crc(b: ByteArray): ByteArray { var c = -1; for (x in b) { c = c xor (x.toInt() shl 24); repeat(8) { c = if (c < 0) (c shl 1) xor 0x04C11DB7 else c shl 1 } }; return ByteArray(4) { (c shr (24 - 8 * it)).toByte() } }
+    private fun table(id: Int, body: ByteArray): ByteArray { val s = byteArrayOf(id.toByte(), 0xB0.toByte(), (body.size + 4).toByte()) + body; return byteArrayOf(0) + s + crc(s) }
+    private val pat = table(0, byteArrayOf(0, 1, 0xC1.toByte(), 0, 0, 0, 1, (0xE0 or (PMT shr 8)).toByte(), PMT.toByte()))
+    private val pmt = table(2, byteArrayOf(0, 1, 0xC1.toByte(), 0, 0, (0xE0 or (SOUND shr 8)).toByte(), SOUND.toByte(), 0xF0.toByte(), 0, 0x0F, (0xE0 or (SOUND shr 8)).toByte(), SOUND.toByte(), 0xF0.toByte(), 0))
+    private fun head(o: ByteArray, at: Int, pid: Int, flags: Int, count: Long) { o[at] = 0x47; o[at + 1] = (0x40.takeIf { flags and 0x40 != 0 } ?: 0).or(pid shr 8).toByte(); o[at + 2] = pid.toByte(); o[at + 3] = ((flags and 0x30) or (count % 16).toInt()).toByte() }
+
+    fun block(n: Long): ByteArray {
+        val o = ByteArray(SIZE) { -1 }; val pts = n * 1024 * 90_000 / 44_100
+        head(o, 0, 0, 0x50, n); pat.copyInto(o, 4); head(o, 188, PMT, 0x50, n); pmt.copyInto(o, 192)
+        val data = payload.copyOf()
+        data[9] = (0x21 or ((pts shr 29).toInt() and 0x0E)).toByte(); data[10] = (pts shr 22).toByte(); data[11] = (((pts shr 14).toInt() and 0xFE) or 1).toByte(); data[12] = (pts shr 7).toByte(); data[13] = (((pts shl 1).toInt() and 0xFE) or 1).toByte()
+        var from = 0
+        for (i in 0 until PACKETS - 2) {
+            val at = (i + 2) * 188; val left = data.size - from
+            // The clock goes in the first packet, and the last one is filled up to its size
+            val extra = if (i == 0) 8 else maxOf(0, 184 - left)
+            head(o, at, SOUND, (if (i == 0) 0x40 else 0) or (if (extra > 0) 0x30 else 0x10), n * (PACKETS - 2) + i)
+            if (extra > 0) { o[at + 4] = (extra - 1).toByte(); if (extra > 1) o[at + 5] = if (i == 0) 0x10 else 0 }
+            if (i == 0) { o[at + 6] = (pts shr 25).toByte(); o[at + 7] = (pts shr 17).toByte(); o[at + 8] = (pts shr 9).toByte(); o[at + 9] = (pts shr 1).toByte(); o[at + 10] = (((pts and 1).toInt() shl 7) or 0x7E).toByte(); o[at + 11] = 0 }
+            data.copyInto(o, at + 4 + extra, from, from + 184 - extra); from += 184 - extra
+        }
+        check(from == data.size); return o
+    }
+}
+
 /** Pictures of the screens made by the tests, to look at by eye. */
 val shotsFolder = File(System.getenv("SHOTS") ?: "build/test-shots").apply { mkdirs() }
 
@@ -52,6 +85,9 @@ class FakeServer {
     @Volatile var freeze = false          // keeps connections open without data
     @Volatile var liveSeconds = Double.MAX_VALUE  // closes a broadcast cleanly after that much material
     @Volatile var archiveSeeks = true     // false: the archive comes without its length, so nobody can jump inside it
+    @Volatile var archiveIsBroadcast = false  // the real format, where finding a place takes many requests
+    @Volatile var archiveDelayMs = 0L         // how long the archive thinks before every answer
+    @Volatile var silent: (Hit) -> Boolean = { false }  // connections that never get an answer
     private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     val base = "http://127.0.0.1:${server.localPort}"
     val movieFrames = (3600 * FPS).toInt()
@@ -74,6 +110,8 @@ class FakeServer {
             if (down) return
             code[path]?.let { out.write("HTTP/1.1 $it X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return }
             bodies.entries.firstOrNull { path.startsWith(it.key) }?.let { val b = it.value.toByteArray(); out.write("HTTP/1.1 200 OK\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(b); out.flush(); return }
+            if (silent(hit)) { while (!s.isClosed && s.getInputStream().read() >= 0) Unit; return }
+            if (archiveIsBroadcast && path.startsWith("/timeshift")) { sendBroadcast(s, range); return }
             when {
                 path == "/list.m3u" -> {
                     val body = buildString {
@@ -101,6 +139,16 @@ class FakeServer {
             }
             out.flush(); s.shutdownOutput(); Thread.sleep(300)
         } finally { hit.open = false }
+    }
+    private fun sendBroadcast(s: Socket, range: Long) {
+        val answerAt = android.os.SystemClock.uptimeMillis() + archiveDelayMs
+        while (android.os.SystemClock.uptimeMillis() < answerAt) { Thread.sleep(1); if (s.isClosed) return }
+        val out = s.getOutputStream(); val from = if (archiveSeeks) range else 0L
+        out.write(("HTTP/1.1 ${if (from > 0) "206 P" else "200 OK"}\r\nContent-Type: video/mp2t\r\nConnection: close\r\n" +
+            (if (archiveSeeks) "Accept-Ranges: bytes\r\nContent-Range: bytes $from-${Broadcast.LENGTH - 1}/${Broadcast.LENGTH}\r\nContent-Length: ${Broadcast.LENGTH - from}\r\n" else "") + "\r\n").toByteArray())
+        var pos = from
+        while (pos < Broadcast.LENGTH) { val o = (pos % Broadcast.SIZE).toInt(); out.write(Broadcast.block(pos / Broadcast.SIZE), o, Broadcast.SIZE - o); pos += Broadcast.SIZE - o }
+        out.flush(); s.shutdownOutput(); Thread.sleep(300)
     }
     private fun java.io.InputStream.readLine0(): String? {
         val b = StringBuilder(); while (true) { val c = read(); if (c < 0) return if (b.isEmpty()) null else b.toString(); if (c == 10) return b.toString().trimEnd('\r'); b.append(c.toChar()) }

@@ -280,6 +280,7 @@ object Loc {
         "The new version is signed with a different key. Create a backup, copy it to your phone, uninstall the app and install the new version." to "הגרסה החדשה חתומה במפתח אחר. צור גיבוי, העתק אותו לטלפון, הסר את האפליקציה והתקן את הגרסה החדשה.",
         "Approve the installation on the screen. If the TV asks to allow installs from Chosen Player, allow it and press again." to "אשר את ההתקנה על המסך. אם הטלוויזיה מבקשת להתיר התקנות מ-Chosen Player, אשר ולחץ שוב.",
         "Reconnecting..." to "מתחבר מחדש...",
+        "The server could not go on from the middle. Playing from the beginning" to "השרת לא הצליח להמשיך מהאמצע. התוכנית מתחילה מההתחלה",
         "The connection was lost" to "החיבור לשידור אבד",
         "Press OK to try again" to "לחץ OK כדי לנסות שוב",
         "Stream timed out — server did not send video data" to "השרת לא שלח תמונה",

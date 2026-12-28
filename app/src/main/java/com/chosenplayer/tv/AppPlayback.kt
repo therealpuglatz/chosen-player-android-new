@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.model.*
+import com.chosenplayer.tv.player.ArchiveLink
 import com.chosenplayer.tv.player.ChosenExoPlayer
 import com.chosenplayer.tv.player.NowPlaying
 import com.chosenplayer.tv.sources.*
@@ -34,7 +35,7 @@ internal fun AppViewModel.startPlaying(target: NowPlaying, startPositionMs: Long
     reconnectsBesideRecording = 0
     resumeOnReturn = false
     val liveKey = (target as? NowPlaying.Live)?.channel?.uniqueKey ?: ""
-    player.prepareLoading(target.title, target.subtitle, target.isLive, liveKey, startPositionMs)
+    player.prepareLoading(target.title, target.subtitle, target.isLive, liveKey, startPositionMs, jumpsAfterOpening = target is NowPlaying.Catchup)
     _ui.value = _ui.value.copy(nowPlaying = target)
     telegram?.streams?.release(except = (target as? NowPlaying.Movie)?.let { TelegramLink.parse(it.item.streamUrl) })
     openStream(target, switchDelayMs)
@@ -80,7 +81,8 @@ internal suspend fun AppViewModel.resolveStream(target: NowPlaying): Pair<String
         is NowPlaying.Radio -> prov.resolveRadioUrl(target.station)
         is NowPlaying.Movie -> prov.resolveVodUrl(target.item)
         is NowPlaying.Episode -> prov.resolveEpisodeUrl(target.episode)
-        is NowPlaying.Catchup -> prov.resolveCatchupUrl(target.channel, target.program.original().let { it.copy(startUtcMs = it.startUtcMs + target.skippedMs) })
+        is NowPlaying.Catchup -> prov.resolveCatchupUrl(target.channel, target.program.original())
+            ?.let { (url, headers) -> ArchiveLink.beginLater(url, target.skippedMs) to headers }
             ?: throw IllegalStateException("Catchup URL not supported by this server")
         is NowPlaying.Recording -> error("handled above")
     }
@@ -163,7 +165,7 @@ fun AppViewModel.onAppHidden() {
     lockNow()
     val target = _ui.value.nowPlaying ?: return
     if (player.state.value.errorMessage != null) return
-    val opening = playbackJob?.isActive == true || !player.hasPicture
+    val opening = playbackJob?.isActive == true || player.isOpening
     if (target.isLive || opening) {
         // A broadcast cannot wait: it is opened again at the present moment
         resumeOnReturn = target.isLive || player.exoPlayer.playWhenReady

@@ -3,8 +3,8 @@ package com.chosenplayer.tv
 import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.epg.SearchQuery
 import com.chosenplayer.tv.model.*
+import com.chosenplayer.tv.player.ArchiveLink
 import com.chosenplayer.tv.player.NowPlaying
-import com.chosenplayer.tv.sources.XtreamProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -141,6 +141,8 @@ internal fun AppViewModel.keepArchivePlace(target: NowPlaying.Catchup) {
         forgetArchivePlace()
         return
     }
+    // The server went back to the beginning by itself, and the viewer may only have looked and left
+    if (position < 10_000L && archivePlace.channelId == target.channel.id && archivePlace.program == target.program) return
     saveArchivePlace(ArchivePlace(target.serverId, target.channel.id, target.program, position))
     val settings = storage.loadSettings()
     if (settings.lastServerId != target.serverId) storage.saveSettings(settings.copy(lastServerId = target.serverId))
@@ -161,16 +163,35 @@ internal fun AppViewModel.archiveChannelToResume(serverId: String, channels: Lis
     return channel.takeIf { archivePlace.program.startUtcMs > System.currentTimeMillis() - archiveReachMs(it) }
 }
 
-/** Some servers send the archive without a way to jump inside it. Xtream links say when to begin, so the link itself begins later. */
-internal fun AppViewModel.beginArchiveLater(wantedMs: Long) {
-    val target = _ui.value.nowPlaying as? NowPlaying.Catchup ?: return
+/** Some servers send the archive without a way to jump inside it. Many links say when to begin, so the link itself begins later. */
+internal fun AppViewModel.beginArchiveLater(wantedMs: Long): Boolean {
+    val target = _ui.value.nowPlaying as? NowPlaying.Catchup ?: return false
     val skipMs = wantedMs / 60_000L * 60_000L // the links know only whole minutes
-    if (skipMs == 0L || providers[target.serverId] !is XtreamProvider) return
-    val later = target.copy(skippedMs = target.skippedMs + skipMs)
-    player.prepareLoading(later.title, later.subtitle, isLive = false)
-    _ui.value = _ui.value.copy(nowPlaying = later)
-    openStream(later, 0L)
+    if (skipMs == 0L) return false
+    if (!ArchiveLink.canBeginLater(player.currentUrl)) {
+        showBanner(FROM_THE_BEGINNING)
+        return false
+    }
+    openArchive(target.copy(skippedMs = target.skippedMs + skipMs), onlyOneTry = true)
+    return true
 }
+
+/** The server did not bring the place in the middle. Whatever happens, the program itself opens, as it does from the list. */
+internal fun AppViewModel.onArchiveJumpFailed(wantedMs: Long, opened: Boolean) {
+    val target = _ui.value.nowPlaying as? NowPlaying.Catchup ?: return
+    if (opened && beginArchiveLater(wantedMs)) return
+    openArchive(target.copy(skippedMs = 0L), onlyOneTry = false)
+    showBanner(FROM_THE_BEGINNING)
+}
+
+private fun AppViewModel.openArchive(target: NowPlaying.Catchup, onlyOneTry: Boolean) {
+    reconnect.reset()
+    player.prepareLoading(target.title, target.subtitle, isLive = false, jumpsAfterOpening = true, onlyOneTry = onlyOneTry)
+    _ui.value = _ui.value.copy(nowPlaying = target)
+    openStream(target, 0L)
+}
+
+private const val FROM_THE_BEGINNING = "The server could not go on from the middle. Playing from the beginning"
 
 private const val ARCHIVE_END_MS = 60_000L
 
