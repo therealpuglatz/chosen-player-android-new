@@ -3,6 +3,7 @@ package com.chosenplayer.tv
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import com.chosenplayer.tv.player.FaultLog
 import com.chosenplayer.tv.recording.RecordingCenter
 import com.chosenplayer.tv.storage.SecretStore
 import com.chosenplayer.tv.telegram.RealTelegramLibrary
@@ -13,6 +14,19 @@ import java.io.File
 import java.util.Locale
 
 class ChosenApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        FaultLog.open(filesDir, BuildConfig.VERSION_NAME)
+        val usual = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                error.stackTraceToString().lines().take(40).forEach { FaultLog.add("closed by a fault: $it") }
+                FaultLog.saveNow()
+            }
+            usual?.uncaughtException(thread, error)
+        }
+    }
+
     /** One for the whole app: the screens, the recording service and the alarms share it. */
     val recordings by lazy { RecordingCenter(this) }
 

@@ -498,6 +498,16 @@ private fun HelpPage(vm: AppViewModel, state: AppUiState) {
         }
     }
 
+    SettingsCard(title = Loc.t("Fault Report", lang)) {
+        Text(Loc.t("Something does not play? Open it once more, wait for the message, and then send the report from here.", lang), color = TextSecondary, fontSize = 13.sp, lineHeight = 20.sp)
+        TvActionButton(
+            text = Loc.t("Send Report", lang),
+            icon = Icons.Default.BugReport,
+            accentColor = TurqAccent,
+            onClick = { vm.openFaultReport() }
+        )
+    }
+
     SettingsCard(title = Loc.t("Android TV Remote", lang)) {
         Text(Loc.t("Arrows move, OK selects, a long press on OK opens recording and archive. In full screen Up and Down change the channel, the arrow to the side of the list opens the channels, and Back closes. In a movie Left and Right move 15 seconds.", lang), color = TextSecondary, fontSize = 13.sp, lineHeight = 20.sp)
     }

@@ -26,6 +26,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -42,9 +43,12 @@ import kotlinx.coroutines.flow.StateFlow
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 class ExoStreamTap(
@@ -134,6 +138,9 @@ class ChosenExoPlayer(private val context: Context) {
         private const val LIVE_FREEZE_MS = 12_000L
         private const val FILE_FREEZE_MS = 25_000L
         private const val LAST_PROFILE = 5
+        private const val LOGGED_REQUESTS = 12 // of one opening: a list of parts makes a request every few seconds
+        private const val LOGGED_FAILURES = 60
+        private const val LOGGED_START = 2_048
         private const val SCREEN_CHANGE_MS = 8_000L
         const val MAX_SUBTITLE_DELAY_MS = 120_000L
         private const val UA_CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -215,18 +222,73 @@ class ChosenExoPlayer(private val context: Context) {
         private set
     @Volatile private var activeRecordingTap: ExoStreamTap? = null
 
+    // For the report of faults
+    private val requests = AtomicInteger()
+    private val receivedInAll = AtomicLong()
+    @Volatile private var probe: TransportProbe? = null
+    private var launchedAtMs = 0L
+    private val sinceLaunch get() = "${SystemClock.elapsedRealtime() - launchedAtMs}ms"
+
+    private fun describe(error: Throwable): String = generateSequence(error) { it.cause }.take(6).joinToString(" < ") {
+        when (it) {
+            is HttpDataSource.InvalidResponseCodeException -> {
+                val type = it.headerFields.entries.firstOrNull { h -> h.key.equals("Content-Type", true) }?.value?.firstOrNull().orEmpty()
+                "HTTP ${it.responseCode} $type ${FaultLog.describeBytes(it.responseBody.copyOf(minOf(it.responseBody.size, 600)), isCut = it.responseBody.size > 600)}"
+            }
+            is PlaybackException -> it.errorCodeName
+            else -> "${it.javaClass.simpleName}: ${FaultLog.clean(it.message.orEmpty()).take(200)}"
+        }
+    }
+
     private inner class RecordingTeeDataSource(
         private val upstream: DataSource
     ) : DataSource {
         private var shouldTee: Boolean = false
         private var inspectedFirstChunk: Boolean = false
 
+        private var number = 0
+        private var openedAtMs = 0L
+        private var received = 0L
+        private var beginning: ByteArrayOutputStream? = null
+        private var ownProbe: TransportProbe? = null
+        private val isLogged get() = number in 1..LOGGED_REQUESTS
+
+        private fun noteBeginning() {
+            val bytes = beginning?.toByteArray() ?: return
+            beginning = null
+            if (isLogged) FaultLog.add("#$number brought " + FaultLog.describeBytes(bytes, isCut = bytes.size >= LOGGED_START))
+        }
+
+        private fun noteOpened(dataSpec: DataSpec, length: Long, type: String) {
+            if (!isLogged) return
+            val came = upstream.uri?.toString().orEmpty()
+            FaultLog.add(
+                "#$number answered ${(upstream as? HttpDataSource)?.responseCode ?: ""} after ${SystemClock.elapsedRealtime() - openedAtMs}ms, " +
+                    "type=${type.ifEmpty { "none" }}, length=${if (length >= 0) length else "unknown"}" +
+                    (if (dataSpec.position > 0) ", from ${dataSpec.position}" else "") + ", ${FaultLog.cleanUrl(dataSpec.uri.toString())}" +
+                    if (came.isNotEmpty() && came != dataSpec.uri.toString()) " sent on to ${FaultLog.cleanUrl(came)}" else ""
+            )
+        }
+
+        private fun noteFailure(e: Exception, what: String) {
+            if (number <= LOGGED_FAILURES) FaultLog.add("#$number $what after ${SystemClock.elapsedRealtime() - openedAtMs}ms and $received bytes: ${describe(e)}")
+        }
+
         override fun addTransferListener(transferListener: TransferListener) {
             upstream.addTransferListener(transferListener)
         }
 
         override fun open(dataSpec: DataSpec): Long {
-            val len = upstream.open(dataSpec)
+            number = requests.incrementAndGet()
+            openedAtMs = SystemClock.elapsedRealtime()
+            received = 0L
+            val len = try {
+                upstream.open(dataSpec)
+            } catch (e: Exception) {
+                noteFailure(e, "${FaultLog.cleanUrl(dataSpec.uri.toString())} failed")
+                number = 0
+                throw e
+            }
             val uriStr = (upstream.uri ?: dataSpec.uri).toString().lowercase(Locale.ROOT)
             val ct = upstream.responseHeaders.entries
                 .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
@@ -244,11 +306,28 @@ class ChosenExoPlayer(private val context: Context) {
             answerType = ct.substringBefore(';').trim()
             if (ct.contains("mpegurl")) playlistType = MimeTypes.APPLICATION_M3U8
             else if (ct.contains("dash+xml")) playlistType = MimeTypes.APPLICATION_MPD
+            noteOpened(dataSpec, len, answerType)
+            beginning = if (isLogged) ByteArrayOutputStream() else null
+            ownProbe = if (isLogged) TransportProbe().also { probe = it } else null
             return len
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-            val n = upstream.read(buffer, offset, length)
+            val n = try {
+                upstream.read(buffer, offset, length)
+            } catch (e: Exception) {
+                noteFailure(e, "stopped")
+                throw e
+            }
+            if (n > 0) {
+                received += n
+                receivedInAll.addAndGet(n.toLong())
+                ownProbe?.feed(buffer, offset, n)
+                beginning?.let {
+                    it.write(buffer, offset, minOf(n, LOGGED_START - it.size()))
+                    if (it.size() >= LOGGED_START) noteBeginning()
+                }
+            } else if (n < 0) noteBeginning()
             if (n > 0 && !inspectedFirstChunk) {
                 inspectedFirstChunk = true
                 val head = String(buffer, offset, minOf(n, 64), Charsets.UTF_8).trimStart('\uFEFF', ' ', '\r', '\n', '\t')
@@ -277,6 +356,10 @@ class ChosenExoPlayer(private val context: Context) {
         override fun close() {
             shouldTee = false
             inspectedFirstChunk = false
+            noteBeginning()
+            if (isLogged) FaultLog.add("#$number closed after ${SystemClock.elapsedRealtime() - openedAtMs}ms and $received bytes" + ownProbe?.summary().orEmpty().let { if (it.isEmpty()) "" else " ($it)" })
+            number = 0
+            ownProbe = null
             upstream.close()
         }
     }
@@ -483,6 +566,8 @@ class ChosenExoPlayer(private val context: Context) {
 
     private fun onStallTimeout() {
         if (!isNetwork || isJumping || exoPlayer.playbackState != Player.STATE_BUFFERING) return
+        FaultLog.add("still waiting after $sinceLaunch: hadPicture=$hasPicture, requests=${requests.get()}, bytes=${receivedInAll.get()}, inside: ${probe?.summary().orEmpty().ifEmpty { "nothing known" }}")
+        FaultLog.save()
         if (onlyOneTry) {
             failJump(opened = false)
             return
@@ -513,6 +598,7 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     private fun askForFreshLink(httpCode: Int?): Boolean {
+        FaultLog.add("asking for a new address ($httpCode)")
         cancelStallWatchdog()
         showWaiting()
         if (onLinkRejected?.invoke(httpCode) == true) return true
@@ -522,6 +608,7 @@ class ChosenExoPlayer(private val context: Context) {
 
     private fun askForReconnect(refused: Boolean = false): Boolean {
         if (!isNetwork) return false
+        FaultLog.add("connecting again later (hadPlayed=$hasPlayed, refused=$refused)")
         cancelStallWatchdog()
         // Close the dead connection now: many servers allow only one at a time
         exoPlayer.stop()
@@ -532,10 +619,21 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     init {
+        exoPlayer.addAnalyticsListener(object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) = FaultLog.add("video decoder $decoderName")
+            override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) = FaultLog.add("sound decoder $decoderName")
+            override fun onVideoCodecError(eventTime: AnalyticsListener.EventTime, videoCodecError: Exception) = FaultLog.add("video decoder failed: ${describe(videoCodecError)}")
+            override fun onAudioCodecError(eventTime: AnalyticsListener.EventTime, audioCodecError: Exception) = FaultLog.add("sound decoder failed: ${describe(audioCodecError)}")
+            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) = FaultLog.add("sound output failed: ${describe(audioSinkError)}")
+            override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) = FaultLog.add("first picture after $sinceLaunch")
+        })
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 // Reported late, after another stream was already opened
                 if (playbackState != exoPlayer.playbackState) return
+                if (playbackState == Player.STATE_READY && !hasPicture) FaultLog.add("ready after $sinceLaunch")
+                else if (playbackState == Player.STATE_BUFFERING && hasPicture) FaultLog.add("stopped to fill the buffer")
+                else if (playbackState == Player.STATE_ENDED) FaultLog.add("the stream ended")
                 val dur = readSafeDurationMs()
                 if (dur > 0L && dur != _progress.value.durationMs) {
                     _progress.value = _progress.value.copy(durationMs = dur)
@@ -608,11 +706,16 @@ class ChosenExoPlayer(private val context: Context) {
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                if (!tracks.isEmpty) FaultLog.add("tracks: " + tracks.groups.joinToString("; ") { group ->
+                    group.getTrackFormat(0).let { "${it.sampleMimeType} ${it.codecs.orEmpty()} ${if (it.width > 0) "${it.width}x${it.height}" else ""}${if (it.channelCount > 0) "${it.channelCount}ch" else ""} supported=${group.isSupported} selected=${group.isSelected}" }
+                })
                 refreshTracks(tracks)
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 cancelStallWatchdog()
+                FaultLog.add("error after $sinceLaunch: ${describe(error)}")
+                FaultLog.save()
                 if (isJumping || onlyOneTry) {
                     failJump(opened = isJumping)
                     return
@@ -862,6 +965,7 @@ class ChosenExoPlayer(private val context: Context) {
         setSubtitleDelay(0L)
         forgetFrameRate()
         currentStartPosMs = startPositionMs
+        FaultLog.add("==== ${if (isLive) "channel" else "item"}: $title")
         if (!onlyOneTry) {
             retryStage = 0
             openAs = null
@@ -888,6 +992,8 @@ class ChosenExoPlayer(private val context: Context) {
     }
 
     fun showError(message: String) {
+        FaultLog.add("told the viewer: $message")
+        FaultLog.save()
         notifyTapIfChannelChanged("")
         cancelStallWatchdog()
         forgetJump()
@@ -947,6 +1053,13 @@ class ChosenExoPlayer(private val context: Context) {
         okHttpFactory.setDefaultRequestProperties(cleanHeaders)
         nativeHttpFactory.setUserAgent(ua)
         nativeHttpFactory.setDefaultRequestProperties(cleanHeaders)
+
+        requests.set(0)
+        receivedInAll.set(0L)
+        probe = null
+        launchedAtMs = SystemClock.elapsedRealtime()
+        FaultLog.hidePartsOf(profile.url)
+        FaultLog.add("try $retryStage as $ua${if (profile.useNative) " (system)" else ""}${openAs?.let { ", as $it" } ?: ""}: ${FaultLog.cleanUrl(profile.url)}")
 
         val externalSubtitleFile = currentSubtitleFile
         val itemBuilder = MediaItem.Builder().setUri(Uri.parse(profile.url))

@@ -12,13 +12,15 @@ import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * A page on the home network that moves one backup file between the TV and a phone.
+ * A page on the home network that moves one backup file between the TV and a phone, or shows it a report of faults.
  * Only encrypted backups are offered, and the random code in the address keeps other devices out.
  */
 class BackupTransferServer(
     private val lang: String,
     /** The file to offer, or null to receive one. */
     private val fileToSend: File?,
+    /** The text to show instead, for sending it on from the phone. */
+    private val report: String? = null,
     /** Called on a network thread. Returns false when the text is not a backup. */
     private val onReceived: (String) -> Boolean
 ) {
@@ -80,7 +82,13 @@ class BackupTransferServer(
                     "Content-Disposition: attachment; filename=\"${fileToSend.name}\"\r\n"
                 )
 
-            method == "POST" && path == "/$code/file" && fileToSend == null -> {
+            method == "GET" && path == "/$code/file" && report != null ->
+                respond(
+                    out, "200 OK", "text/plain; charset=UTF-8", report.toByteArray(Charsets.UTF_8),
+                    "Content-Disposition: attachment; filename=\"chosen-player-report.txt\"\r\n"
+                )
+
+            method == "POST" && path == "/$code/file" && fileToSend == null && report == null -> {
                 val accepted = length in 1L..BackupManager.MAX_FILE_BYTES.toLong() &&
                     onReceived(String(readBody(input, length.toInt()), Charsets.UTF_8))
                 if (length > BackupManager.MAX_FILE_BYTES) discard(input, length)
@@ -147,7 +155,22 @@ class BackupTransferServer(
     private fun page(): String {
         val he = lang.equals("he", ignoreCase = true)
         fun t(hebrew: String, english: String) = if (he) hebrew else english
-        val content = if (fileToSend != null) {
+        val content = if (report != null) {
+            """<h1>${t("דוח תקלות", "Fault report")}</h1>
+<p>${t("הורד את הקובץ ושלח אותו למי שמטפל בתקלה. שם המשתמש, הסיסמה וכתובת השרת שלך לא נמצאים בו. שמות הערוצים שפתחת כן נמצאים בו.", "Download the file and send it to whoever handles the fault. Your user name, password and server address are not in it. The names of the channels you opened are.")}</p>
+<a class="btn" href="/$code/file">${t("הורד את הדוח", "Download the report")}</a>
+<button class="btn second" id="copy">${t("העתק את הדוח", "Copy the report")}</button>
+<p id="result"></p>
+<textarea id="text" dir="ltr" readonly>${report.replace("&", "&amp;").replace("<", "&lt;")}</textarea>
+<script>
+document.getElementById('copy').onclick = function () {
+  var text = document.getElementById('text');
+  text.focus(); text.select(); text.setSelectionRange(0, text.value.length);
+  document.getElementById('result').textContent = document.execCommand('copy') ? '${t("הדוח הועתק. אפשר להדביק אותו בהודעה.", "Copied. You can paste it into a message.")}'
+    : '${t("ההעתקה לא הצליחה. הורד את הקובץ.", "Copying failed. Download the file.")}';
+};
+</script>"""
+        } else if (fileToSend != null) {
             """<h1>${t("שמירת הגיבוי בטלפון", "Save the backup on your phone")}</h1>
 <p>${t("הקובץ מוצפן ונפתח רק עם הסיסמה שבחרת בטלוויזיה.", "The file is encrypted and opens only with the password you chose on the TV.")}</p>
 <a class="btn" href="/$code/file">${t("הורד את קובץ הגיבוי", "Download the backup file")}</a>
@@ -181,6 +204,8 @@ p{color:#cbd5e1;font-size:15px}
 .small{color:#a5a9bc;font-size:13px}
 input{width:100%;box-sizing:border-box;margin:8px 0;color:#fff;font-size:15px}
 .btn{display:block;width:100%;box-sizing:border-box;text-align:center;margin-top:14px;padding:13px;border:0;border-radius:12px;background:#e1485c;color:#fff;font-size:16px;font-weight:700;text-decoration:none}
+.second{background:#2e2e3d}
+textarea{width:100%;height:320px;box-sizing:border-box;margin-top:12px;background:#0a0a0e;color:#cbd5e1;border:1px solid #2e2e3d;border-radius:10px;font:12px monospace}
 </style></head><body><div class="card">
 $content
 </div></body></html>"""

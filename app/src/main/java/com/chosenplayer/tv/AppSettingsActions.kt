@@ -6,11 +6,18 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.viewModelScope
+import com.chosenplayer.tv.backup.BackupTransferServer
 import com.chosenplayer.tv.backup.BackupVault
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.model.*
+import com.chosenplayer.tv.pairing.PhonePairingServer
+import com.chosenplayer.tv.player.FaultLog
+import com.chosenplayer.tv.storage.SecretStore
 import com.chosenplayer.tv.ui.theme.applyAppThemePreset
 import com.chosenplayer.tv.updates.ApkUpdateService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 // ==================== EPG & APK UPDATES ====================
@@ -74,6 +81,57 @@ fun AppViewModel.updatePlayerSettings(transform: (AppSettings) -> AppSettings) {
     storage.saveSettings(updated)
     player.applySettings(updated)
     _ui.value = _ui.value.copy(appSettings = updated)
+}
+
+// ==================== REPORT OF FAULTS ====================
+
+/** The details of the subscriptions must never reach the report, also when a server prints them in its answer. */
+internal fun AppViewModel.hideServersInReport() {
+    viewModelScope.launch(Dispatchers.Default) {
+        _ui.map { state -> state.servers.map { it.profile } }.distinctUntilChanged().collect { hideInReport(it) }
+    }
+}
+
+private fun hideInReport(servers: List<ServerProfile>) {
+    val words = servers.flatMap { server ->
+        val inAddress = listOf(server.url, server.customEpgUrl).flatMap { url ->
+            url.substringAfter('?', "").split('&').filter { it.substringBefore('=').lowercase() in listOf("username", "password", "token", "mac") }.map { Uri.decode(it.substringAfter('=', "")) }
+        }
+        val mac = SecretStore.unprotect(server.protectedMac)
+        inAddress + server.username + SecretStore.unprotect(server.protectedPassword) + mac + mac.replace(":", "")
+    }
+    FaultLog.hide(words, servers.map { FaultLog.hostOf(it.url) })
+}
+
+fun AppViewModel.openFaultReport() {
+    closeFaultReport()
+    viewModelScope.launch {
+        val text = kotlinx.coroutines.withContext(Dispatchers.Default) {
+            hideInReport(_ui.value.servers.map { it.profile })
+            FaultLog.clean(reportHeader()) + "\n\n" + FaultLog.text() + "\n"
+        }
+        val server = BackupTransferServer(_ui.value.language, null, text) { false }
+        val ip = PhonePairingServer.detectLanIpAddress()
+        val url = if (ip.startsWith("127.")) "" else runCatching { server.start(ip) }.getOrDefault("")
+        if (url.isNotEmpty()) reportServer = server
+        _ui.value = _ui.value.copy(faultReport = FaultReport(url, FaultLog.last(if (url.isEmpty()) 14 else 5)))
+    }
+}
+
+fun AppViewModel.closeFaultReport() {
+    runCatching { reportServer?.stop() }
+    reportServer = null
+    if (_ui.value.faultReport != null) _ui.value = _ui.value.copy(faultReport = null)
+}
+
+private fun AppViewModel.reportHeader(): String {
+    val s = _ui.value.appSettings
+    return listOf(
+        "Chosen Player ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}), Android TV",
+        "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}), ${Build.SUPPORTED_ABIS.joinToString()}",
+        "buffer=${s.bufferSize}, decoder=${s.decoderMode}, tunneling=${s.enableTunneling}, afr=${s.enableAfr}, own user agent=${s.globalUserAgent.isNotBlank()}",
+        "servers: " + _ui.value.servers.joinToString { "${it.profile.type}${if (it.connected) " connected" else ""}${if (it.profile.customUserAgent.isNotBlank()) " with its own user agent" else ""}" }
+    ).joinToString("\n")
 }
 
 // ==================== BACKUP & RESTORE ====================

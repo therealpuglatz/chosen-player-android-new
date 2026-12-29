@@ -223,17 +223,17 @@ private fun describe(file: File): String {
 }
 
 @Composable
-private fun DialogTitle(text: String) {
+internal fun DialogTitle(text: String) {
     Text(text, color = RoyalGoldLight, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
 }
 
 @Composable
-private fun DialogText(text: String, color: Color = TextSecondary) {
+internal fun DialogText(text: String, color: Color = TextSecondary) {
     Text(text, color = color, fontSize = 15.sp, lineHeight = 21.sp)
 }
 
 @Composable
-private fun ButtonRow(content: @Composable RowScope.() -> Unit) {
+internal fun ButtonRow(content: @Composable RowScope.() -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), content = content)
 }
 
@@ -305,7 +305,7 @@ private fun PasswordForm(
 }
 
 @Composable
-private fun PhoneAddress(url: String, lang: String) {
+internal fun PhoneAddress(url: String, lang: String) {
     val qr = remember(url) { QrCodeGenerator.generateBitmap(url, sizePx = 420) }
     Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
         if (qr != null) {

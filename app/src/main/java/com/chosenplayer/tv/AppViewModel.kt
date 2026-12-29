@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.backup.BackupManager
+import com.chosenplayer.tv.backup.BackupTransferServer
 import com.chosenplayer.tv.epg.EpgEngine
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.media.ImdbService
@@ -70,6 +71,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal var vodMoreJob: Job? = null
     internal var seriesMoreJob: Job? = null
     internal var pairingServer: PhonePairingServer? = null
+    internal var reportServer: BackupTransferServer? = null
     internal val vodPageCache = LinkedHashMap<String, Triple<List<VodItem>, Boolean, Int>>()
     internal val seriesPageCache = LinkedHashMap<String, Triple<List<SeriesItem>, Boolean, Int>>()
     internal var liveEpgSearchJob: Job? = null
@@ -130,6 +132,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         recorder.onStatusMessage = { text, detail ->
             viewModelScope.launch { showBanner(text, detail) }
         }
+        hideServersInReport()
         recordings.openApp = openApp
         viewModelScope.launch {
             recordings.schedule.collect { _ui.value = _ui.value.copy(scheduledRecordings = it) }
@@ -450,6 +453,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         backup.release()
+        closeFaultReport()
         telegram?.onSignedOut = null
         runCatching {
             player.pollProgress(force = true)

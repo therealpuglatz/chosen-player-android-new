@@ -589,6 +589,11 @@ fun FullscreenControlsOverlay(
                     color = Color.White,
                     fontSize = 15.sp
                 )
+                Text(
+                    text = Loc.t("Still not working? Send a report from Settings, Updates & Help", lang),
+                    color = TextMuted,
+                    fontSize = 12.sp
+                )
             }
         }
 

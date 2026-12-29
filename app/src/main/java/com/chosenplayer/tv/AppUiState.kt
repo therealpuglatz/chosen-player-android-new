@@ -65,6 +65,9 @@ data class TelegramPage(
     val ad: TelegramAd? = null
 )
 
+/** The page of the report on the home network (empty without a network), and its last lines for a photo of the screen. */
+data class FaultReport(val url: String, val lastLines: List<String>)
+
 data class AppUiState(
     val showSplash: Boolean = true,
     val showExitDialog: Boolean = false,
@@ -96,6 +99,7 @@ data class AppUiState(
     val epgGridOffsetHours: Int = 0,
     val epgGridProgramAction: Pair<ChannelItem, EpgProgram>? = null,
     // v2.2 VesperTV Shell, QR Phone Pairing, 4.5h Wide EPG & Infinite Scroll
+    val faultReport: FaultReport? = null,
     val showQrPairingDialog: Boolean = false,
     val qrPairingUrl: String = "",
     val qrPairingMessage: String = "",

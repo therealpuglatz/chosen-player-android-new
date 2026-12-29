@@ -286,6 +286,8 @@ fun ChosenPlayerAppRoot(
         )
     }
 
+    state.faultReport?.let { report -> FaultReportDialog(report, lang) { vm.closeFaultReport() } }
+
     // Backup & Restore Dialog
     BackupDialogHost(backup = vm.backup, lang = lang)
 
