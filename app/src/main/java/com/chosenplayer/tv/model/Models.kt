@@ -309,7 +309,9 @@ data class AppSettings(
     // v2.1 System, PVR, Remote Mapping & Custom XMLTV
     val autoStartOnBoot: Boolean = false,
     val recordingFolderPath: String = "",
-    val remoteRightAction: String = "previous_channel", // previous_channel, epg_info, pip
+    val remoteRightAction: String = "previous_channel", // the id of a RemoteAction, like the next two
+    val remoteHoldOkAction: String = "channel_menu",
+    val remoteButtons: Map<String, String> = emptyMap(), // by the id of the button
     val remoteLeftAction: String = "channel_drawer",    // channel_drawer, previous_channel
     val customXmltvUrls: List<String> = emptyList()
 ) {

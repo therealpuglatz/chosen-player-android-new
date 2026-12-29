@@ -4,6 +4,7 @@ import android.app.PictureInPictureParams
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -54,6 +55,9 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    /** The buttons that were programmed in the settings, on every screen. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = viewModel.onRemoteButton(event) || super.dispatchKeyEvent(event)
 
     /** The mode is chosen in full screen, kept while anything plays, and given back when playback ends. */
     private fun followFrameRate() {

@@ -268,6 +268,34 @@ fun FullscreenControlsOverlay(
         vm.getDisplayedLiveChannels()
     }
 
+    // Programmed buttons of the remote
+    LaunchedEffect(Unit) {
+        vm.playerCommands.collect { command ->
+            when (command) {
+                PlayerCommand.CHANNELS -> if (pState.isLive) {
+                    showInfoBanner = false
+                    drawerMode = if (drawerMode == FullscreenDrawerMode.NONE) FullscreenDrawerMode.CHANNELS else FullscreenDrawerMode.NONE
+                }
+                PlayerCommand.CHANNELS_AGAIN -> if (pState.isLive) {
+                    showInfoBanner = false
+                    // Another list: it has to be marked again from its beginning
+                    if (drawerMode != FullscreenDrawerMode.NONE) {
+                        drawerMode = FullscreenDrawerMode.NONE
+                        delay(100)
+                    }
+                    drawerMode = FullscreenDrawerMode.CHANNELS
+                }
+                PlayerCommand.INFO -> if (pState.isLive) {
+                    showInfoBanner = true; infoBannerNonce++
+                } else if (!showTiming) {
+                    showVodOsd = true; vodOsdNonce++
+                }
+                PlayerCommand.TRACKS -> showTracksDialog = true
+            }
+        }
+    }
+    var okHeld by remember { mutableStateOf(false) }
+
     // Trigger Live Info Banner whenever user zaps or switches channel in fullscreen (Fix #8)
     LaunchedEffect(appState.zapNonce, playingChannel?.uniqueKey) {
         if (pState.isLive && drawerMode == FullscreenDrawerMode.NONE) {
@@ -362,8 +390,16 @@ fun FullscreenControlsOverlay(
             .focusRequester(rootFocus)
             .focusable(enabled = rootFocusable)
             .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val kc = ev.nativeKeyEvent.keyCode
+                if (ev.type != KeyEventType.KeyDown) {
+                    // Only now, so that the release of OK does not press something in what opens
+                    val held = okHeld && (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER)
+                    if (held) {
+                        okHeld = false
+                        vm.runRemoteAction(RemoteAction.of(appState.appSettings.remoteHoldOkAction) ?: RemoteAction.CHANNEL_MENU)
+                    }
+                    return@onPreviewKeyEvent held
+                }
                 val isRetryKey = kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER ||
                     kc == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || kc == KeyEvent.KEYCODE_MEDIA_PLAY
 
@@ -412,17 +448,7 @@ fun FullscreenControlsOverlay(
                                     true
                                 }
                                 FullscreenDrawerMode.NONE -> {
-                                    when (appState.appSettings.remoteRightAction) {
-                                        "epg_info" -> {
-                                            showInfoBanner = true; infoBannerNonce++
-                                        }
-                                        "pip" -> vm.requestPipMode()
-                                        else -> {
-                                            if (!vm.switchToPreviousChannel()) {
-                                                showInfoBanner = true; infoBannerNonce++
-                                            }
-                                        }
-                                    }
+                                    vm.runRemoteAction(RemoteAction.of(appState.appSettings.remoteRightAction) ?: RemoteAction.PREVIOUS_CHANNEL)
                                     true
                                 }
                             }
@@ -449,7 +475,11 @@ fun FullscreenControlsOverlay(
                             } else false
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            if (drawerMode == FullscreenDrawerMode.NONE) {
+                            if (drawerMode == FullscreenDrawerMode.NONE && ev.nativeKeyEvent.repeatCount > 0) {
+                                okHeld = true
+                                true
+                            } else if (drawerMode == FullscreenDrawerMode.NONE) {
+                                okHeld = false
                                 showInfoBanner = !showInfoBanner
                                 if (showInfoBanner) infoBannerNonce++
                                 true

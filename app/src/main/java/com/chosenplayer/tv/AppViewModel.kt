@@ -22,6 +22,7 @@ import com.chosenplayer.tv.ui.theme.applyAppThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -55,6 +56,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal var seriesLoadJob: Job? = null
     internal var nextEpisodeJob: Job? = null
     var onRequestPip: (() -> Unit)? = null
+    internal var heldButton: String? = null // a programmed button that is still down
+    internal val playerCommands = MutableSharedFlow<PlayerCommand>(extraBufferCapacity = 2)
+    internal var videoNoticeJob: Job? = null
     internal var playbackJob: Job? = null
     internal val reconnect = ReconnectPolicy()
     internal var freshLinkTried = false
@@ -363,7 +367,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** [text] is a key of Loc, [detail] is shown as is. */
     internal fun showBanner(text: String, detail: String = "") {
         val shown = Loc.t(text, _ui.value.language)
-        _ui.value = _ui.value.copy(statusBanner = if (detail.isBlank()) shown else "$shown · $detail")
+        val line = if (detail.isBlank()) shown else "$shown · $detail"
+        _ui.value = _ui.value.copy(statusBanner = line)
+        if (_ui.value.isFullscreen) showOverVideo(line)
     }
 
     // ==================== v2.2 QR PHONE PAIRING, VESPERTV SHELL & HOME HUB ====================

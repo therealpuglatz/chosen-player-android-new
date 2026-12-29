@@ -38,6 +38,7 @@ private enum class SettingsPage(val title: String, val icon: ImageVector) {
     SERVERS("Servers", Icons.Default.Dns),
     DISPLAY("Display", Icons.Default.Palette),
     PLAYBACK("Playback", Icons.Default.PlayCircle),
+    REMOTE("Remote Control", Icons.Default.SettingsRemote),
     GUIDE("Guide", Icons.Default.CalendarMonth),
     LOCK("Parental Controls", Icons.Default.Lock),
     BACKUP("Backup & Restore", Icons.Default.Backup),
@@ -102,6 +103,7 @@ internal fun SettingsWorkspace(vm: AppViewModel, state: AppUiState) {
                     SettingsPage.SERVERS -> Unit
                     SettingsPage.DISPLAY -> DisplayPage(vm, state)
                     SettingsPage.PLAYBACK -> PlaybackPage(vm, state)
+                    SettingsPage.REMOTE -> RemotePage(vm, state)
                     SettingsPage.GUIDE -> GuidePage(vm, state)
                     SettingsPage.LOCK -> LockPage(vm, state)
                     SettingsPage.BACKUP -> BackupPage(vm, state)
@@ -249,25 +251,6 @@ private fun PlaybackPage(vm: AppViewModel, state: AppUiState) {
             TvActionButton(text = "\u200E-50ms", accentColor = NavySurface, onClick = { vm.updatePlayerSettings { it.copy(audioOffsetMs = (it.audioOffsetMs - 50).coerceAtLeast(-2000)) } })
             TvActionButton(text = "0ms", accentColor = NavySurface, onClick = { vm.updatePlayerSettings { it.copy(audioOffsetMs = 0) } })
             TvActionButton(text = "\u200E+50ms", accentColor = NavySurface, onClick = { vm.updatePlayerSettings { it.copy(audioOffsetMs = (it.audioOffsetMs + 50).coerceAtMost(2000)) } })
-        }
-    }
-
-    SettingsCard(title = Loc.t("Remote Control Mapping", lang)) {
-        val s = state.appSettings
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${Loc.t("Right Button (Fullscreen)", lang)}:", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-            listOf(
-                "previous_channel" to Loc.t("Previous Channel", lang),
-                "epg_info" to Loc.t("EPG Info Banner", lang),
-                "pip" to Loc.t("PiP", lang)
-            ).forEach { (id, lbl) ->
-                TvActionButton(
-                    text = lbl,
-                    accentColor = if (s.remoteRightAction == id) RoyalGold else NavySurface,
-                    contentColor = if (s.remoteRightAction == id) NavyDeep else Color.White,
-                    onClick = { vm.updatePlayerSettings { it.copy(remoteRightAction = id) } }
-                )
-            }
         }
     }
 }
@@ -524,7 +507,7 @@ private fun ChoiceButton(text: String, chosen: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
