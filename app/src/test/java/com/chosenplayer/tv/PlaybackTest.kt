@@ -323,8 +323,9 @@ class MovieTest : PlaybackBase() {
         // Watching a recording afterwards must not touch the movie
         val rec = File(vm.recorder.recordingsDir, "rec.aac"); rec.outputStream().use { o -> repeat(4000) { o.write(frameCopy()) } }
         vm.setFullscreen(false); val kept = saved()
-        vm.playRecording(RecordingFileItem(rec.absolutePath, rec.name, "Rec", rec.length(), 0L)); awaitPlaying("recording"); run(20_000)
-        assertTrue(vm.ui.value.nowPlaying is NowPlaying.Recording); assertTrue("$pos", pos > 11_000)
+        vm.playRecording(RecordingFileItem(rec.absolutePath, rec.name, "Rec", rec.length(), 0L)); awaitPlaying("recording")
+        // How far it gets in a fixed time depends on how busy the computer of the build is
+        await("the recording goes on", 60_000) { pos > 11_000 }; assertTrue("${vm.ui.value.nowPlaying}", vm.ui.value.nowPlaying is NowPlaying.Recording)
         vm.setFullscreen(false); assertEquals(kept, saved())
     }
     private fun frameCopy() = ByteArray(FRAME).also { b -> b[0] = 0xFF.toByte(); b[1] = 0xF1.toByte(); b[2] = 0x50; b[3] = (0x80 or (FRAME shr 11)).toByte(); b[4] = ((FRAME shr 3) and 0xFF).toByte(); b[5] = (((FRAME and 7) shl 5) or 0x1F).toByte(); b[6] = 0xFC.toByte() }

@@ -96,6 +96,8 @@ android {
                 it.setForkEvery(1L)
                 it.maxParallelForks = 2
                 it.maxHeapSize = "1500m"
+                // Says what was wrong, and not only in which line
+                it.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 it.jvmArgs(
                     "--add-opens=java.base/java.nio=ALL-UNNAMED",
                     "--add-exports=java.base/java.nio=ALL-UNNAMED"
