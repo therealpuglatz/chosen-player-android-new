@@ -443,16 +443,23 @@ class ChosenExoPlayer(private val context: Context) {
     private val renderersFactory = TunedRenderersFactory(context)
     private val bufferControl = BufferControl()
 
-    private val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
-        .setSubtitleParserFactory(SubtitleReaders(renderersFactory.subtitleTiming))
-        .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy(2) {
-            // Asking again at once only keeps the subscription busy, or gets the same answer: the app decides what to try
-            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                val code = httpCodeOf(loadErrorInfo.exception)
-                val final = code == HTTP_REFUSED || (!_state.value.isLive && code in listOf(401, 403, 404, 410))
-                return if (final) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
-            }
-        })
+    private val loadErrors = object : DefaultLoadErrorHandlingPolicy(2) {
+        // Asking again at once only keeps the subscription busy, or gets the same answer: the app decides what to try
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val code = httpCodeOf(loadErrorInfo.exception)
+            val final = code == HTTP_REFUSED || (!_state.value.isLive && code in listOf(401, 403, 404, 410))
+            return if (final) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+        }
+    }
+
+    private val subtitleReaders = SubtitleReaders(renderersFactory.subtitleTiming)
+
+    private val mediaSourceFactory = StreamSources(
+        DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+            .setSubtitleParserFactory(subtitleReaders)
+            .setLoadErrorHandlingPolicy(loadErrors),
+        dataSourceFactory, subtitleReaders, loadErrors
+    )
 
     private val trackSelector = DefaultTrackSelector(context)
 
@@ -566,8 +573,9 @@ class ChosenExoPlayer(private val context: Context) {
 
     private fun onStallTimeout() {
         if (!isNetwork || isJumping || exoPlayer.playbackState != Player.STATE_BUFFERING) return
-        FaultLog.add("still waiting after $sinceLaunch: hadPicture=$hasPicture, requests=${requests.get()}, bytes=${receivedInAll.get()}, inside: ${probe?.summary().orEmpty().ifEmpty { "nothing known" }}")
+        FaultLog.add("still waiting after $sinceLaunch: hadPicture=$hasPicture, requests=${requests.get()}, bytes=${receivedInAll.get()}, inside: ${probe?.summary().orEmpty().ifEmpty { "nothing known" }}, ${decoded()}")
         FaultLog.save()
+        if (!hasPicture && isDecoderSilent()) renderersFactory.avoidHardwareVideo = true
         if (onlyOneTry) {
             failJump(opened = false)
             return
@@ -587,6 +595,22 @@ class ChosenExoPlayer(private val context: Context) {
         if (!askForReconnect()) {
             showError(if (hasPlayed) CONNECTION_LOST else "Stream timed out — server did not send video data")
         }
+    }
+
+    /** Whether the video stopped before the decoder or inside it. */
+    private fun decoded(): String {
+        val video = exoPlayer.videoDecoderCounters ?: return "no video decoder"
+        video.ensureUpdated()
+        return "video decoder got ${video.queuedInputBufferCount} and gave ${video.renderedOutputBufferCount} shown, " +
+            "${video.skippedOutputBufferCount} skipped, ${video.droppedBufferCount} dropped, ready ahead ${exoPlayer.totalBufferedDuration}ms"
+    }
+
+    /** Enough video is waiting and the decoder of the device took some of it, but no picture came out. */
+    private fun isDecoderSilent(): Boolean {
+        val video = exoPlayer.videoDecoderCounters ?: return false
+        video.ensureUpdated()
+        return video.queuedInputBufferCount > 0 && exoPlayer.totalBufferedDuration > 3_000L &&
+            video.renderedOutputBufferCount + video.skippedOutputBufferCount + video.droppedBufferCount == 0
     }
 
     private fun freezeTimeoutMs(): Long = if (_state.value.isLive) LIVE_FREEZE_MS else FILE_FREEZE_MS
@@ -971,6 +995,7 @@ class ChosenExoPlayer(private val context: Context) {
             openAs = null
         }
         wrongAnswer = null
+        renderersFactory.avoidHardwareVideo = false
         refusals = 0
         hasPicture = false
         hasPlayed = false
@@ -1043,6 +1068,7 @@ class ChosenExoPlayer(private val context: Context) {
         meter = FrameRateMeter()
         renderersFactory.subtitleTiming.lines = null
         useNativeHttp = profile.useNative
+        mediaSourceFactory.parts.strict = retryStage == 1
         answerType = ""
         playlistType = null
         val cleanHeaders = HashMap<String, String>()
@@ -1059,7 +1085,7 @@ class ChosenExoPlayer(private val context: Context) {
         probe = null
         launchedAtMs = SystemClock.elapsedRealtime()
         FaultLog.hidePartsOf(profile.url)
-        FaultLog.add("try $retryStage as $ua${if (profile.useNative) " (system)" else ""}${openAs?.let { ", as $it" } ?: ""}: ${FaultLog.cleanUrl(profile.url)}")
+        FaultLog.add("try $retryStage as $ua${if (profile.useNative) " (system)" else ""}${openAs?.let { ", as $it" } ?: ""}${if (renderersFactory.avoidHardwareVideo) ", software decoder" else ""}: ${FaultLog.cleanUrl(profile.url)}")
 
         val externalSubtitleFile = currentSubtitleFile
         val itemBuilder = MediaItem.Builder().setUri(Uri.parse(profile.url))

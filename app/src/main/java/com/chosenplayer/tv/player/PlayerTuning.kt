@@ -82,6 +82,9 @@ class TunedRenderersFactory(context: Context) : DefaultRenderersFactory(context)
     /** Used from the next stream that opens. */
     @Volatile var preferSoftwareVideo: Boolean = false
 
+    /** The decoder of the device gives no picture for the stream that is open now. */
+    @Volatile var avoidHardwareVideo: Boolean = false
+
     /** Above zero the sound is heard later, below zero earlier. Works at once. */
     @Volatile var audioDelayMs: Int = 0
 
@@ -92,7 +95,7 @@ class TunedRenderersFactory(context: Context) : DefaultRenderersFactory(context)
         setEnableDecoderFallback(true)
         setMediaCodecSelector { mimeType, secure, tunneling ->
             val found = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, secure, tunneling)
-            if (preferSoftwareVideo) softwareFirst(mimeType, found) else found
+            if (preferSoftwareVideo || avoidHardwareVideo) softwareFirst(mimeType, found) else found
         }
     }
 

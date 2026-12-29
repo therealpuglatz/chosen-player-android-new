@@ -88,6 +88,7 @@ class FakeServer {
     @Volatile var archiveSeeks = true     // false: the archive comes without its length, so nobody can jump inside it
     @Volatile var asPlaylist: (Hit) -> Boolean = { false }  // an address of a channel that brings a list of parts (HLS)
     @Volatile var playlistHead = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n"
+    @Volatile var partBody: ((Long) -> ByteArray)? = null  // instead of parts with sound only
     @Volatile var archiveIsBroadcast = false  // the real format, where finding a place takes many requests
     @Volatile var archiveDelayMs = 0L         // how long the archive thinks before every answer
     @Volatile var silent: (Hit) -> Boolean = { false }  // connections that never get an answer
@@ -128,6 +129,7 @@ class FakeServer {
             }
             if (path.startsWith("/elsewhere/part")) {
                 val n = path.substringAfter("part").substringBefore('.').toLong()
+                partBody?.let { val b = it(n); out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(b); out.flush(); s.shutdownOutput(); Thread.sleep(100); return }
                 val blocks = (n * PART_MS * FPS / 1000).toLong() until ((n + 1) * PART_MS * FPS / 1000).toLong()
                 out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: ${(blocks.last - blocks.first + 1) * Broadcast.SIZE}\r\nConnection: close\r\n\r\n".toByteArray())
                 for (b in blocks) out.write(Broadcast.block(b)); out.flush(); s.shutdownOutput(); Thread.sleep(100); return

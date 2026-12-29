@@ -205,6 +205,13 @@ class TransportProbe {
     private val kinds = LinkedHashMap<Int, Int>()
     private val counts = HashMap<Int, Int>()
 
+    // Of a H264 video: without pictures that a decoder may begin from, nothing is shown
+    private var pictures = 0
+    private var idr = 0
+    private var full = 0
+    private var marked = 0
+    private var delimiters = 0
+
     @Synchronized
     fun feed(data: ByteArray, offset: Int, length: Int) {
         if (total > ENOUGH) return
@@ -230,6 +237,7 @@ class TransportProbe {
         val pid = ((u(1) and 0x1F) shl 8) or u(2)
         if (u(3) and 0x10 == 0) return
         counts[pid] = (counts[pid] ?: 0) + 1
+        if (kinds[pid] == 0x1B) countPictures()
         if (u(1) and 0x40 == 0 || (pid != 0 && pid != tablePid)) return
         var at = 4 + if (u(3) and 0x20 != 0) 1 + u(4) else 0
         at += 1 + u(at)
@@ -249,9 +257,25 @@ class TransportProbe {
         }
     }
 
+    private fun countPictures() {
+        val hasFlags = u(3) and 0x20 != 0
+        if (hasFlags && u(4) > 0 && u(5) and 0x40 != 0) marked++
+        // A few beginnings are cut between two packets, and that is good enough here
+        for (i in (4 + if (hasFlags) 1 + u(4) else 0)..183) {
+            if (u(i) != 0 || u(i + 1) != 0 || u(i + 2) != 1) continue
+            val next = u(i + 4)
+            when (u(i + 3) and 0x1F) {
+                9 -> delimiters++
+                5 -> if (next and 0x80 != 0) { pictures++; idr++ }
+                1 -> if (next and 0x80 != 0) { pictures++; if (next == 0x88 || next and 0xF0 == 0xB0) full++ }
+            }
+        }
+    }
+
     @Synchronized
     fun summary(): String = if (kinds.isEmpty()) "" else kinds.entries.joinToString(", ") { (pid, kind) ->
-        "${NAMES[kind] ?: "kind 0x%02x".format(kind)}: ${counts[pid] ?: 0} packets"
+        "${NAMES[kind] ?: "kind 0x%02x".format(kind)}: ${counts[pid] ?: 0} packets" +
+            if (kind == 0x1B) " with $pictures pictures, $idr IDR, $full other full, $marked marked as a start, $delimiters AUD" else ""
     }
 
     private companion object {
