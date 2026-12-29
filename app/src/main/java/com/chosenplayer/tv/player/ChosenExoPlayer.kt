@@ -775,7 +775,8 @@ class ChosenExoPlayer(private val context: Context) {
                 // For VOD/Episode HTTP 401/403: stage 0 tried clean VLC, stage 1 tries MAG250 full portal headers -> if both 403, refresh token & flip strategy!
                 if (!_state.value.isLive && httpCode in listOf(401, 403) && retryStage >= 2 && askForFreshLink(httpCode)) return
                 // A missing file stays missing whoever asks for it
-                if (!_state.value.isLive && httpCode in listOf(404, 410) && retryStage >= 1) {
+                val archiveHasOtherAddress = jumpsAfterOpening && retryStage < LAST_PROFILE
+                if (!_state.value.isLive && httpCode in listOf(404, 410) && retryStage >= 1 && !archiveHasOtherAddress) {
                     if (!askForFreshLink(httpCode)) showError(errorDetail(error))
                     return
                 }
@@ -909,7 +910,7 @@ class ChosenExoPlayer(private val context: Context) {
             2 -> RequestProfile(currentUrl, mapOf("User-Agent" to UA_LAVF), useNative = true)
             3 -> if (currentHeaders.isEmpty()) null else RequestProfile(currentUrl, currentHeaders, useNative = false)
             4 -> RequestProfile(currentUrl, mapOf("User-Agent" to UA_CHROME), useNative = false)
-            LAST_PROFILE -> if (!live) null else swapLiveExtension(currentUrl)?.let {
+            LAST_PROFILE -> if (!live && !jumpsAfterOpening) null else swapLiveExtension(currentUrl)?.let {
                 RequestProfile(it, mapOf("User-Agent" to UA_VLC), useNative = true)
             }
             else -> null
@@ -919,7 +920,10 @@ class ChosenExoPlayer(private val context: Context) {
     private fun tryNextFallbackProfile(httpCode: Int?, notVideo: Boolean = false): Boolean {
         val isHttpAccessOrMethodErr = httpCode in listOf(401, 403, 404, 405, 406, 408, 429, 500, 502, 503)
         while (retryStage < LAST_PROFILE) {
-            if (!isHttpAccessOrMethodErr && retryStage >= 2) {
+            if (jumpsAfterOpening && retryStage in 1 until LAST_PROFILE && httpCode !in listOf(401, 403)) {
+                // Some servers give the archive only as a list of parts, or only as one stream
+                retryStage = LAST_PROFILE - 1
+            } else if (!isHttpAccessOrMethodErr && retryStage >= 2) {
                 // Asking as another player does not change what comes, but the other address of a broadcast may
                 if (!notVideo || !_state.value.isLive) return false
                 retryStage = LAST_PROFILE - 1
@@ -1124,7 +1128,7 @@ class ChosenExoPlayer(private val context: Context) {
         exoPlayer.setMediaItem(itemBuilder.build(), if (jumpToMs > 0L) 0L else currentStartPosMs)
         exoPlayer.prepare()
         _state.value = _state.value.copy(isBuffering = true, errorMessage = null)
-        armStallWatchdog(if (isTelegram) TELEGRAM_START_MS else if (hasPlayed || onlyOneTry) RESTART_TIMEOUT_MS else START_TIMEOUT_MS)
+        armStallWatchdog(if (isTelegram) TELEGRAM_START_MS else if (hasPlayed || onlyOneTry || jumpsAfterOpening) RESTART_TIMEOUT_MS else START_TIMEOUT_MS)
     }
 
     fun attachExternalSubtitle(file: File, language: String = "he") {

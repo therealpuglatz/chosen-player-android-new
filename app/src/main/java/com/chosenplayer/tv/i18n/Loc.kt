@@ -47,6 +47,8 @@ object Loc {
         "Recordings" to "הקלטות",
         "Servers" to "שרתים",
         "Settings" to "הגדרות ועדכונים",
+        "No favorites yet. A long press on OK at a channel adds it" to "עוד אין מועדפים. לחיצה ארוכה על OK על ערוץ מוסיפה אותו",
+        "OK to type" to "OK כדי להקליד",
         "All Categories" to "כל הקטגוריות",
         "Search channels..." to "חיפוש ערוצים ולוח שידורים...",
         "Search channels & EPG (e.g. Boston)..." to "חיפוש ערוצים ולוח שידורים (למשל Boston)...",

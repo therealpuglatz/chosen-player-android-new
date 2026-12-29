@@ -60,19 +60,14 @@ internal fun RadioWorkspace(vm: AppViewModel, state: AppUiState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
-                value = state.radioSearchQuery,
-                onValueChange = { vm.setRadioSearch(it) },
-                placeholder = { Text(Loc.t("Search radio...", lang), color = TextMuted, fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Radio, contentDescription = null, tint = TurqBright) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = RoyalGold,
-                    unfocusedBorderColor = NavyBorder,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier.weight(1f).leaveWithArrows(state.radioSearchQuery)
+            TvSearchField(
+                text = state.radioSearchQuery,
+                hint = Loc.t("Search radio...", lang),
+                lang = lang,
+                icon = Icons.Default.Radio,
+                tint = TurqBright,
+                modifier = Modifier.weight(1f),
+                onChange = { vm.setRadioSearch(it) }
             )
             if (state.radioSearchQuery.isNotEmpty()) {
                 TvActionButton(

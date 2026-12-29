@@ -63,19 +63,14 @@ internal fun VodWorkspace(vm: AppViewModel, state: AppUiState) {
                     }
                 }
             }
-            OutlinedTextField(
-                value = state.vodSearchQuery,
-                onValueChange = { vm.onVodSearchQueryChanged(it) },
-                placeholder = { Text(Loc.t("Search movies...", lang), color = TextMuted, fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = RoyalGold,
-                    unfocusedBorderColor = NavyBorder,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier.weight(1f).leaveWithArrows(state.vodSearchQuery)
+            TvSearchField(
+                text = state.vodSearchQuery,
+                hint = Loc.t("Search movies...", lang),
+                lang = lang,
+                icon = Icons.Default.Search,
+                tint = RoyalGold,
+                modifier = Modifier.weight(1f),
+                onChange = { vm.onVodSearchQueryChanged(it) }
             )
             if (state.vodSearchQuery.isNotEmpty()) {
                 TvActionButton(

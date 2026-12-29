@@ -101,22 +101,15 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                     }
                 }
             }
-            OutlinedTextField(
-                value = state.archiveSearchQuery,
-                onValueChange = { vm.setArchiveSearch(it) },
-                placeholder = { Text(Loc.t("Search archive channels & EPG...", lang), color = TextMuted, fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Replay, contentDescription = null, tint = TurqBright) },
-                trailingIcon = if (state.archiveSearchingEpg) {
-                    { CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(16.dp), strokeWidth = 2.dp) }
-                } else null,
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = RoyalGold,
-                    unfocusedBorderColor = NavyBorder,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier.weight(1f).leaveWithArrows(state.archiveSearchQuery)
+            TvSearchField(
+                text = state.archiveSearchQuery,
+                hint = Loc.t("Search archive channels & EPG...", lang),
+                lang = lang,
+                icon = Icons.Default.Replay,
+                tint = TurqBright,
+                busy = state.archiveSearchingEpg,
+                modifier = Modifier.weight(1f),
+                onChange = { vm.setArchiveSearch(it) }
             )
             if (state.archiveSearchQuery.isNotEmpty()) {
                 TvActionButton(

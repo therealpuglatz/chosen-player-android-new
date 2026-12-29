@@ -208,7 +208,7 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
             storage.saveSettings(curSettings.copy(lastServerId = serverId))
 
             val savedCatId = curSettings.lastCategoryByServer[serverId]
-                ?.takeIf { cid -> cid == "*" || liveCats.any { it.id == cid } }
+                ?.takeIf { cid -> cid == "*" || cid == FAVORITES_CATEGORY && _ui.value.favorites.isNotEmpty() || liveCats.any { it.id == cid } }
                 ?: "*"
             val savedChId = curSettings.lastChannelByServer[serverId]
             val lastCh = savedChId?.let { id -> liveChs.firstOrNull { it.id == id } }

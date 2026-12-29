@@ -158,9 +158,27 @@ fun ChannelActionsDialog(
             HorizontalDivider(color = NavyBorder)
 
             TvFocusCard(
+                onClick = onToggleFavorite,
+                modifier = Modifier.fillMaxWidth().focusRequester(firstFocus)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.Star, contentDescription = null, tint = RoyalGold)
+                    Text(
+                        text = if (isFavorite) Loc.t("Remove Favorite", lang) else Loc.t("Add to Favorites", lang),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+            }
+
+            TvFocusCard(
                 onClick = onOpenCatchup,
                 containerColor = if (channel.hasArchive) SelectedBg else NavySurface,
-                modifier = Modifier.fillMaxWidth().focusRequester(firstFocus)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -212,24 +230,6 @@ fun ChannelActionsDialog(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, tint = RoyalGold)
                     Text(Loc.t("Watch Fullscreen", lang), fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                }
-            }
-
-            TvFocusCard(
-                onClick = onToggleFavorite,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Default.Star, contentDescription = null, tint = RoyalGold)
-                    Text(
-                        text = if (isFavorite) Loc.t("Remove Favorite", lang) else Loc.t("Add to Favorites", lang),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
                 }
             }
 

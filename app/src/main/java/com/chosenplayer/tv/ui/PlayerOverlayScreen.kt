@@ -264,7 +264,7 @@ fun FullscreenControlsOverlay(
     val activeServer = appState.servers.firstOrNull { it.profile.id == appState.activeServerId && it.connected }
         ?: appState.servers.firstOrNull { it.connected }
     val playingChannel = appState.playingChannel
-    val drawerChannels = remember(appState.activeServerId, appState.selectedCategoryId, appState.liveSearchQuery, activeServer?.liveChannels, appState.hiddenChannels, appState.hiddenCategories, appState.customGroups) {
+    val drawerChannels = remember(appState.activeServerId, appState.selectedCategoryId, appState.liveSearchQuery, activeServer?.liveChannels, appState.hiddenChannels, appState.hiddenCategories, appState.customGroups, appState.favorites) {
         vm.getDisplayedLiveChannels()
     }
 
@@ -326,9 +326,13 @@ fun FullscreenControlsOverlay(
                     runCatching { drawerChannelFocus.requestFocus() }
                 }
                 FullscreenDrawerMode.CATEGORIES_AND_CHANNELS -> {
-                    val cats = activeServer?.liveCategories ?: emptyList()
-                    val catIdx = if (appState.selectedCategoryId == "*") 0
-                    else (cats.indexOfFirst { it.id == appState.selectedCategoryId } + 1).coerceAtLeast(0)
+                    val cats = activeServer?.let { appState.shownLiveCategories(it) } ?: emptyList()
+                    // All the channels and the favorites come before the categories of the server
+                    val catIdx = when (appState.selectedCategoryId) {
+                        "*" -> 0
+                        FAVORITES_CATEGORY -> 1
+                        else -> cats.indexOfFirst { it.id == appState.selectedCategoryId }.let { if (it >= 0) it + 2 else 0 }
+                    }
                     drawerCatListState.scrollToItem(catIdx)
                     delay(45)
                     runCatching { drawerCategoryFocus.requestFocus() }
@@ -652,7 +656,7 @@ fun FullscreenControlsOverlay(
                                     modifier = if (isSel) Modifier.fillMaxWidth().focusRequester(drawerCategoryFocus) else Modifier.fillMaxWidth()
                                 ) { focused ->
                                     TvMarqueeText(
-                                        text = "${Loc.t("All Categories", lang)} (${activeServer.liveChannels.size})",
+                                        text = "${Loc.t("All Categories", lang)} (${appState.shownLiveChannels(activeServer).size})",
                                         isFocused = focused,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
@@ -660,7 +664,13 @@ fun FullscreenControlsOverlay(
                                     )
                                 }
                             }
-                            itemsIndexed(activeServer.liveCategories, key = { idx, c -> "${idx}_${c.id}" }) { _, cat ->
+                            item(key = "dcat_fav") {
+                                val isSel = appState.selectedCategoryId == FAVORITES_CATEGORY
+                                FavoritesCategoryCard(vm, appState, if (isSel) Modifier.focusRequester(drawerCategoryFocus) else Modifier) {
+                                    drawerMode = FullscreenDrawerMode.CHANNELS
+                                }
+                            }
+                            itemsIndexed(appState.shownLiveCategories(activeServer), key = { idx, c -> "${idx}_${c.id}" }) { _, cat ->
                                 val isSel = appState.selectedCategoryId == cat.id
                                 TvFocusCardStateful(
                                     onClick = {
@@ -687,6 +697,8 @@ fun FullscreenControlsOverlay(
                 // Channels Column (appears on 1st LEFT press!)
                 val currentCatName = if (appState.selectedCategoryId == "*") {
                     Loc.t("All Categories", lang)
+                } else if (appState.selectedCategoryId == FAVORITES_CATEGORY) {
+                    "★ ${Loc.t("Favorites", lang)}"
                 } else {
                     activeServer.liveCategories.firstOrNull { it.id == appState.selectedCategoryId }?.name ?: Loc.t("Channels", lang)
                 }

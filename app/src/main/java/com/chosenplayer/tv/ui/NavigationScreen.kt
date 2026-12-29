@@ -176,7 +176,6 @@ internal fun NavigationSidebar(
         fun count(n: Int) = n.takeIf { it > 0 }?.toString()
 
         item(MainSection.HOME, "Home", Icons.Default.Home, null)
-        item(MainSection.SEARCH, "Search", Icons.Default.Search, null)
         item(MainSection.LIVE_TV, "Live TV", Icons.Default.LiveTv, null)
         item(MainSection.EPG_GRID, "EPG Guide", Icons.Default.CalendarMonth, null)
         item(MainSection.LIVE_SPORTS, "Live Sports", Icons.Default.SportsSoccer, null)
@@ -191,6 +190,8 @@ internal fun NavigationSidebar(
         HorizontalDivider(color = NavyBorder.copy(alpha = 0.7f))
         Spacer(modifier = Modifier.height(3.dp))
 
+        // Down here nobody passes over it on the way to the channels
+        item(MainSection.SEARCH, "Search", Icons.Default.Search, null)
         item(MainSection.SETTINGS, "Settings", Icons.Default.Settings, if (state.updateInfo?.hasUpdate == true) Loc.t("New", lang) else null)
     }
 }

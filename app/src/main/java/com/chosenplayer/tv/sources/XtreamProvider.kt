@@ -6,8 +6,10 @@ import android.util.JsonReader
 import android.util.JsonToken
 import com.chosenplayer.tv.epg.ChannelNormalizer
 import com.chosenplayer.tv.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.InputStreamReader
@@ -15,6 +17,7 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.SimpleTimeZone
 import java.util.TimeZone
 
 class XtreamProvider(
@@ -109,13 +112,13 @@ class XtreamProvider(
         return out
     }
 
-    private suspend fun <T> streamJsonArray(url: String, parseItem: (JsonReader) -> T?): List<T> =
+    private suspend fun <T> streamJsonArray(url: String, client: OkHttpClient = SharedHttp.longReadClient, parseItem: (JsonReader) -> T?): List<T> =
         withContext(Dispatchers.IO) {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "VLC/3.0.20 LibVLC/3.0.20")
                 .build()
-            SharedHttp.longReadClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
                 val body = resp.body ?: return@use emptyList()
                 val reader = JsonReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
@@ -169,6 +172,32 @@ class XtreamProvider(
         return AccountInfo(info.optString("status").takeIf { it != "null" } ?: "", active, max.takeIf { active != null })
     }
 
+    // The archive is asked for by the clock on the wall of the server, and not by the time of the world
+    @Volatile private var serverZone: TimeZone? = null
+
+    /** The clock comes with the answer to the login. A server that was not asked yet, or does not tell, is taken as UTC. */
+    internal suspend fun learnClock() {
+        if (serverZone != null) return
+        try {
+            readClock(JSONObject(getTextFastArchive(apiUrl(null)).trim()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun readClock(login: JSONObject) {
+        serverZone = login.optJSONObject("server_info")?.let { zoneOf(it.optString("timezone"), it.optString("time_now"), it.optLong("timestamp_now")) } ?: TimeZone.getTimeZone("UTC")
+    }
+
+    internal fun isAccount(user: String, pass: String): Boolean = user == username && pass == password
+
+    /** For a list of channels that came from this server as M3U: how many hours are kept, by the id of the channel. Throws when it does not answer. */
+    internal suspend fun readArchiveHours(): Map<String, Int> {
+        readClock(JSONObject(getTextFastArchive(apiUrl(null)).trim()))
+        return loadLiveStreamsForUrl(apiUrl("get_live_streams"), client = SharedHttp.archiveIndexClient).filter { it.hasArchive }.associate { it.id to it.archiveHours }
+    }
+
     override suspend fun connect(onProgress: (String) -> Unit) {
         if (baseUrl.isBlank() || (!baseUrl.startsWith("http://", true) && !baseUrl.startsWith("https://", true))) {
             throw IllegalArgumentException("Invalid Xtream server URL")
@@ -187,6 +216,7 @@ class XtreamProvider(
         if (status.isNotEmpty() && !status.equals("Active", ignoreCase = true)) {
             throw IllegalStateException("Account status: $status")
         }
+        readClock(root)
         val expSec = userInfo.optString("exp_date", "").toLongOrNull() ?: 0L
         if (expSec > 0L) {
             val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -233,10 +263,12 @@ class XtreamProvider(
         return list
     }
 
-    private suspend fun loadLiveStreamsForUrl(url: String, fallbackCatId: String = ""): List<ChannelItem> {
+    private suspend fun loadLiveStreamsForUrl(
+        url: String, fallbackCatId: String = "", client: OkHttpClient = SharedHttp.longReadClient
+    ): List<ChannelItem> {
         val uEnc = URLEncoder.encode(username, "UTF-8")
         val pEnc = URLEncoder.encode(password, "UTF-8")
-        return streamJsonArray(url) { r ->
+        return streamJsonArray(url, client) { r ->
             var id = ""
             var name = ""
             var catId = ""
@@ -721,7 +753,7 @@ class XtreamProvider(
         if (!channel.hasArchive) return null
         val mins = ((program.endUtcMs - program.startUtcMs) / 60000L).coerceAtLeast(10L)
         val fmt = SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
+            timeZone = serverZone ?: TimeZone.getTimeZone("UTC")
         }
         val startStr = fmt.format(Date(program.startUtcMs))
         val url = "$baseUrl/timeshift/${URLEncoder.encode(username, "UTF-8")}/${URLEncoder.encode(password, "UTF-8")}/$mins/$startStr/${channel.id}.ts"
@@ -734,6 +766,23 @@ class XtreamProvider(
             String(Base64.decode(raw, Base64.DEFAULT), Charsets.UTF_8).trim()
         } catch (_: Exception) {
             raw.trim()
+        }
+    }
+
+    internal companion object {
+        private const val QUARTER_MS = 15 * 60_000L
+
+        /** [timeNow] is the clock of the server at [timestampSec]. When the two do not fit the name of the zone, the clock is right. */
+        fun zoneOf(name: String, timeNow: String, timestampSec: Long): TimeZone? {
+            val named = name.trim().takeIf { it.isNotEmpty() && it in TimeZone.getAvailableIDs() }?.let { TimeZone.getTimeZone(it) }
+            val clock = runCatching {
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.parse(timeNow.trim())!!.time
+            }.getOrNull()
+            if (clock == null || timestampSec <= 0L) return named
+            val offset = Math.round((clock - timestampSec * 1000L) / QUARTER_MS.toDouble()) * QUARTER_MS
+            if (offset !in -14 * 3_600_000L..14 * 3_600_000L) return named
+            if (named != null && named.getOffset(timestampSec * 1000L).toLong() == offset) return named
+            return SimpleTimeZone(offset.toInt(), "server")
         }
     }
 }

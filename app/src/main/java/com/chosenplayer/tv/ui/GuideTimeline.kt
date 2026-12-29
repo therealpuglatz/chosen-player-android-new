@@ -70,11 +70,11 @@ internal fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
         EmptyStatePrompt(Loc.t("Connect a server first", lang), Loc.t("Servers", lang)) { vm.setSection(MainSection.SERVERS) }
         return
     }
-    val channels = remember(state.activeServerId, state.selectedCategoryId, activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories, state.customGroups) {
+    val channels = remember(state.activeServerId, state.selectedCategoryId, activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories, state.customGroups, state.favorites) {
         vm.getDisplayedLiveChannels()
     }
     if (channels.isEmpty()) {
-        EmptyStatePrompt(Loc.t("No channels found", lang), Loc.t("Live TV", lang)) { vm.setSection(MainSection.LIVE_TV) }
+        EmptyStatePrompt(noChannelsText(state), Loc.t("Live TV", lang)) { vm.setSection(MainSection.LIVE_TV) }
         return
     }
 

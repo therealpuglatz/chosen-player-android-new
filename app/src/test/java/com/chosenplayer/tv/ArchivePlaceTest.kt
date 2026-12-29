@@ -107,7 +107,7 @@ class ArchivePlaceLimitsTest : ArchivePlaceBase() {
 
         // A program that does not open leaves the one that was really watched
         vm.playCatchupProgram(ch(2), program, 10 * MINUTE); awaitPlaying("watched"); run(6_000); vm.onBack(); val kept = place
-        server.code = mapOf(server.hits.last { it.path.startsWith("/timeshift") }.path.replace("/2.ts", "/1.ts") to 404); vm.playCatchupProgram(ch(1), program.copy(title = "Other")); await("error") { pState.errorMessage != null }; run(6_000); vm.onBack(); run(200)
+        server.code = server.hits.last { it.path.startsWith("/timeshift") }.path.let { mapOf(it.replace("/2.ts", "/1.ts") to 404, it.replace("/2.ts", "/1.m3u8") to 404) }; vm.playCatchupProgram(ch(1), program.copy(title = "Other")); await("error") { pState.errorMessage != null }; run(6_000); vm.onBack(); run(200)
         assertEquals(kept, place); server.code = emptyMap()
 
         // A locked channel does not open by itself, and the app does not start with a question

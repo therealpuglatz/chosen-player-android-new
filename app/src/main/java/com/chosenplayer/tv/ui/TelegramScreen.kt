@@ -196,19 +196,6 @@ private fun fieldColors() = OutlinedTextFieldDefaults.colors(
     cursorColor = RoyalGold
 )
 
-@Composable
-private fun SearchField(text: String, hint: String, modifier: Modifier, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = text,
-        onValueChange = onChange,
-        placeholder = { Text(hint, color = TextMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TurqBright, modifier = Modifier.size(18.dp)) },
-        singleLine = true,
-        colors = fieldColors(),
-        modifier = modifier.leaveWithArrows(text)
-    )
-}
-
 // ==================== CHANNELS AND GROUPS ====================
 
 private const val ALL_CHATS = 0L
@@ -257,7 +244,7 @@ private fun TelegramChats(vm: AppViewModel, lang: String, client: TelegramClient
                     onClick = { filter = kind }
                 )
             }
-            SearchField(query, Loc.t("Search a channel or a group...", lang), Modifier.weight(1f).focusSpot("tg_find")) { query = it }
+            TvSearchField(query, Loc.t("Search a channel or a group...", lang), lang, Modifier.weight(1f).focusSpot("tg_find")) { query = it }
             TvActionButton(
                 text = Loc.t("Disconnect", lang),
                 icon = Icons.Default.LinkOff,
@@ -355,7 +342,7 @@ private fun TelegramVideos(vm: AppViewModel, state: AppUiState, client: Telegram
                 onClick = { vm.closeTelegramPage() }
             )
             Text(page.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            SearchField(page.query, Loc.t("Search a movie or a series here...", lang), Modifier.width(300.dp).focusSpot("tg_search")) { vm.searchTelegram(it) }
+            TvSearchField(page.query, Loc.t("Search a movie or a series here...", lang), lang, Modifier.width(300.dp).focusSpot("tg_search")) { vm.searchTelegram(it) }
         }
         page.ad?.let { AdCard(vm, client, page.chatId, it, lang) }
 

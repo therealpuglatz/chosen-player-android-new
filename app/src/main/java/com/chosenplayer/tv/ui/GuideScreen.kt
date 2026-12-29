@@ -48,19 +48,14 @@ internal fun LiveSportsWorkspace(vm: AppViewModel, state: AppUiState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedTextField(
-                value = state.sportsQuery,
-                onValueChange = { vm.setSportsQuery(it) },
-                placeholder = { Text(Loc.t("Search sports...", lang), color = TextMuted, fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.SportsSoccer, contentDescription = null, tint = SportsOrange) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = RoyalGold,
-                    unfocusedBorderColor = NavyBorder,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier.weight(1f).leaveWithArrows(state.sportsQuery)
+            TvSearchField(
+                text = state.sportsQuery,
+                hint = Loc.t("Search sports...", lang),
+                lang = lang,
+                icon = Icons.Default.SportsSoccer,
+                tint = SportsOrange,
+                modifier = Modifier.weight(1f),
+                onChange = { vm.setSportsQuery(it) }
             )
             TvActionButton(
                 text = if (state.sportsOnlyWithEpg) Loc.t("Only with active EPG", lang) else Loc.t("All Sports", lang),

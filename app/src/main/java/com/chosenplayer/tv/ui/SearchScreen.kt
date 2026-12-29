@@ -80,28 +80,15 @@ internal fun SearchWorkspace(
                 }
             }
 
-            OutlinedTextField(
-                value = state.liveSearchQuery,
-                onValueChange = { vm.setLiveSearch(it) },
-                placeholder = { Text(Loc.t("Search channels & EPG (e.g. Boston)...", lang), color = TextMuted, fontSize = 13.sp) },
-                leadingIcon = {
-                    if (state.liveSearchingEpg) {
-                        CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = TurqBright)
-                    }
-                },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = RoyalGold,
-                    unfocusedBorderColor = NavyBorder,
-                    focusedContainerColor = NavySurface,
-                    unfocusedContainerColor = NavyPanel,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = TextPrimary,
-                    cursorColor = RoyalGold
-                ),
-                modifier = Modifier.weight(1f).leaveWithArrows(state.liveSearchQuery).focusSpot("field", start = true)
+            TvSearchField(
+                text = state.liveSearchQuery,
+                hint = Loc.t("Search channels & EPG (e.g. Boston)...", lang),
+                lang = lang,
+                icon = Icons.Default.Search,
+                tint = TurqBright,
+                busy = state.liveSearchingEpg,
+                modifier = Modifier.weight(1f).focusSpot("field", start = true),
+                onChange = { vm.setLiveSearch(it) }
             )
 
             if (state.liveSearchQuery.isNotEmpty()) {

@@ -123,7 +123,7 @@ internal fun LiveTvWorkspace(
     }
 
     val activeServer = connectedServers.firstOrNull { it.profile.id == state.activeServerId } ?: connectedServers.first()
-    val channels = remember(state.activeServerId, state.selectedCategoryId, state.liveSearchQuery, state.liveSearchEpgHits, activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories, state.customGroups) {
+    val channels = remember(state.activeServerId, state.selectedCategoryId, state.liveSearchQuery, state.liveSearchEpgHits, activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories, state.customGroups, state.favorites) {
         vm.getDisplayedLiveChannels()
     }
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -206,7 +206,8 @@ internal fun LiveTvWorkspace(
             // Left Categories Column — Instant preview on focus + Wrap-Around D-Pad scrolling (top <-> bottom)
             if (!isCompact) {
                 val visibleLiveCats = activeServer.liveCategories.filter { "${activeServer.profile.id}|${it.id}" !in state.hiddenCategories }
-                val totalCatRows = 2 + state.customGroups.size + visibleLiveCats.size
+                val totalCatRows = 3 + state.customGroups.size + visibleLiveCats.size
+                val shownCount = remember(activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories) { state.shownLiveChannels(activeServer).size }
                 val lastCatLazyIdx = (totalCatRows - 1).coerceAtLeast(0)
                 val catScope = rememberCoroutineScope()
                 val firstCatFocus = remember { FocusRequester() }
@@ -268,21 +269,24 @@ internal fun LiveTvWorkspace(
                         )
                     }
                     item(key = "cat_all") {
-                        val isLastCat = state.customGroups.isEmpty() && visibleLiveCats.isEmpty()
                         TvFocusCardStateful(
                             onClick = { vm.selectCategory("*") },
                             onFocused = { vm.onCategoryFocused("*") },
                             selected = state.selectedCategoryId == "*" && state.liveSearchQuery.isBlank(),
-                            modifier = Modifier.fillMaxWidth().focusSpot("cat_*").then(if (isLastCat) wrapCatDownMod() else Modifier)
+                            modifier = Modifier.fillMaxWidth().focusSpot("cat_*")
                         ) { focused ->
                             TvMarqueeText(
-                                text = "${Loc.t("All Categories", lang)} (${activeServer.liveChannels.size})",
+                                text = "${Loc.t("All Categories", lang)} ($shownCount)",
                                 isFocused = focused,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
                             )
                         }
+                    }
+                    item(key = "cat_fav") {
+                        val isLastCat = state.customGroups.isEmpty() && visibleLiveCats.isEmpty()
+                        FavoritesCategoryCard(vm, state, Modifier.focusSpot("cat_$FAVORITES_CATEGORY", fallback = channels.isEmpty()).then(if (isLastCat) wrapCatDownMod() else Modifier))
                     }
                     itemsIndexed(state.customGroups, key = { idx, g -> "cg_${idx}_${g.id}" }) { idx, grp ->
                         val cid = "custom:${grp.id}"
@@ -367,11 +371,11 @@ internal fun LiveTvWorkspace(
                         if (state.liveCategoryLoading) {
                             CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(28.dp))
                         } else {
-                            Text(Loc.t("No channels found", lang), color = TextMuted)
+                            Text(noChannelsText(state), color = TextMuted)
                         }
                     }
                 } else {
-                    val targetFocusKey = state.selectedChannel?.uniqueKey ?: channels.first().uniqueKey
+                    val targetFocusKey = (channels.firstOrNull { it.uniqueKey == state.selectedChannel?.uniqueKey } ?: channels.first()).uniqueKey
                     val chScope = rememberCoroutineScope()
                     val firstChFocus = remember { FocusRequester() }
                     val lastChFocus = remember { FocusRequester() }
@@ -937,7 +941,8 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         val visibleLiveCats = activeServer.liveCategories.filter { "${activeServer.profile.id}|${it.id}" !in state.hiddenCategories }
-        val totalWideCatRows = 1 + state.customGroups.size + visibleLiveCats.size
+        val totalWideCatRows = 2 + state.customGroups.size + visibleLiveCats.size
+        val shownCount = remember(activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories) { state.shownLiveChannels(activeServer).size }
         val lastWideCatLazyIdx = (totalWideCatRows - 1).coerceAtLeast(0)
         val wCatScope = rememberCoroutineScope()
         val firstWCatFocus = remember { FocusRequester() }
@@ -963,7 +968,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                 if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP && totalWideCatRows > 1) {
                     val lastCatId = visibleLiveCats.lastOrNull()?.id
                         ?: state.customGroups.lastOrNull()?.let { "custom:${it.id}" }
-                        ?: "*"
+                        ?: FAVORITES_CATEGORY
                     vm.onCategoryFocused(lastCatId)
                     wCatWrapTarget = "last"
                     wCatScope.launch { catListState.scrollToItem(lastWideCatLazyIdx) }
@@ -995,21 +1000,24 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             item(key = "wcat_all") {
-                val isOnly = state.customGroups.isEmpty() && visibleLiveCats.isEmpty()
                 TvFocusCardStateful(
                     onClick = { vm.selectCategory("*") },
                     onFocused = { vm.onCategoryFocused("*") },
                     selected = state.selectedCategoryId == "*" && state.liveSearchQuery.isBlank(),
-                    modifier = Modifier.fillMaxWidth().focusSpot("cat_*").then(wrapWCatUpMod()).then(if (isOnly) wrapWCatDownMod() else Modifier)
+                    modifier = Modifier.fillMaxWidth().focusSpot("cat_*").then(wrapWCatUpMod())
                 ) { focused ->
                     TvMarqueeText(
-                        text = "${Loc.t("All Categories", lang)} (${activeServer.liveChannels.size})",
+                        text = "${Loc.t("All Categories", lang)} ($shownCount)",
                         isFocused = focused,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
                     )
                 }
+            }
+            item(key = "wcat_fav") {
+                val isLast = state.customGroups.isEmpty() && visibleLiveCats.isEmpty()
+                FavoritesCategoryCard(vm, state, Modifier.focusSpot("cat_$FAVORITES_CATEGORY", fallback = channels.isEmpty()).then(if (isLast) wrapWCatDownMod() else Modifier))
             }
             itemsIndexed(state.customGroups, key = { idx, g -> "wcg_${idx}_${g.id}" }) { idx, grp ->
                 val cid = "custom:${grp.id}"
@@ -1091,11 +1099,11 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                     if (state.liveCategoryLoading) {
                         CircularProgressIndicator(color = RoyalGold, modifier = Modifier.size(28.dp))
                     } else {
-                        Text(Loc.t("No channels found", lang), color = TextMuted)
+                        Text(noChannelsText(state), color = TextMuted)
                     }
                 }
             } else {
-                val targetFocusKey = state.selectedChannel?.uniqueKey ?: channels.first().uniqueKey
+                val targetFocusKey = (channels.firstOrNull { it.uniqueKey == state.selectedChannel?.uniqueKey } ?: channels.first()).uniqueKey
                 val wChScope = rememberCoroutineScope()
                 val firstWChFocus = remember { FocusRequester() }
                 val lastWChFocus = remember { FocusRequester() }
@@ -1256,3 +1264,31 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
         }
     }
 }
+
+/** The favorites, right below all the channels. */
+@Composable
+internal fun FavoritesCategoryCard(vm: AppViewModel, state: AppUiState, modifier: Modifier, onChosen: () -> Unit = {}) {
+    val count = remember(state.favorites, state.servers) { vm.getFavoriteChannels().size }
+    TvFocusCardStateful(
+        onClick = {
+            vm.selectCategory(FAVORITES_CATEGORY)
+            onChosen()
+        },
+        onFocused = { vm.onCategoryFocused(FAVORITES_CATEGORY) },
+        selected = state.selectedCategoryId == FAVORITES_CATEGORY && state.liveSearchQuery.isBlank(),
+        modifier = modifier.fillMaxWidth()
+    ) { focused ->
+        TvMarqueeText(
+            text = "★ ${Loc.t("Favorites", state.language)} ($count)",
+            isFocused = focused,
+            color = RoyalGoldLight,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+        )
+    }
+}
+
+internal fun noChannelsText(state: AppUiState): String =
+    if (state.selectedCategoryId == FAVORITES_CATEGORY && state.liveSearchQuery.isBlank()) Loc.t("No favorites yet. A long press on OK at a channel adds it", state.language)
+    else Loc.t("No channels found", state.language)

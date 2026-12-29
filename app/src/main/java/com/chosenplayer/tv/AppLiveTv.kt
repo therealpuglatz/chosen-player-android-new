@@ -54,6 +54,17 @@ fun AppViewModel.onCategoryFocused(catId: String) {
     selectCategory(catId)
 }
 
+/** The favorites as a category of the live channels, from all the servers that are connected. */
+internal const val FAVORITES_CATEGORY = "favorites:"
+
+/** What the list of all the channels shows: without the hidden channels and without those of hidden categories. */
+internal fun AppUiState.shownLiveChannels(server: RuntimeServerState): List<ChannelItem> = server.liveChannels.filter { ch ->
+    ch.uniqueKey !in hiddenChannels && "${ch.serverId}|${ch.categoryId}" !in hiddenCategories
+}
+
+internal fun AppUiState.shownLiveCategories(server: RuntimeServerState): List<CategoryInfo> =
+    server.liveCategories.filter { "${server.profile.id}|${it.id}" !in hiddenCategories }
+
 fun AppViewModel.selectCategory(catId: String) {
     liveEpgSearchJob?.cancel()
     liveCategoryLoadJob?.cancel()
@@ -72,7 +83,7 @@ fun AppViewModel.selectCategory(catId: String) {
     storage.saveSettings(cur.copy(lastCategoryByServer = cats))
 
     // On-demand fallback: if selected category currently has 0 channels in memory, fetch directly from server!
-    if (catId != "*" && !catId.startsWith("custom:")) {
+    if (catId != "*" && catId != FAVORITES_CATEGORY && !catId.startsWith("custom:")) {
         val srvState = _ui.value.servers.firstOrNull { it.profile.id == srvId && it.connected }
         val hasAny = srvState?.liveChannels?.any { it.categoryId == catId || catId in it.categoryIds } == true
         val prov = providers[srvId]
@@ -165,7 +176,6 @@ fun AppViewModel.getDisplayedLiveChannels(): List<ChannelItem> {
     val query = SearchQuery(q)
 
     val hiddenChs = state.hiddenChannels
-    val hiddenCats = state.hiddenCategories
     val baseList = when {
         !query.isEmpty -> activeSrv.liveChannels.filter { it.uniqueKey !in hiddenChs }
         state.selectedCategoryId.startsWith("custom:") -> {
@@ -174,11 +184,8 @@ fun AppViewModel.getDisplayedLiveChannels(): List<ChannelItem> {
             val keySet = grp?.channelKeys?.toSet() ?: emptySet()
             state.servers.filter { it.connected }.flatMap { it.liveChannels }.filter { it.uniqueKey in keySet }
         }
-        state.selectedCategoryId == "*" -> {
-            activeSrv.liveChannels.filter { ch ->
-                ch.uniqueKey !in hiddenChs && "${ch.serverId}|${ch.categoryId}" !in hiddenCats
-            }
-        }
+        state.selectedCategoryId == FAVORITES_CATEGORY -> getFavoriteChannels()
+        state.selectedCategoryId == "*" -> state.shownLiveChannels(activeSrv)
         else -> {
             activeSrv.liveChannels.filter { ch ->
                 (ch.categoryId == state.selectedCategoryId || state.selectedCategoryId in ch.categoryIds) && ch.uniqueKey !in hiddenChs

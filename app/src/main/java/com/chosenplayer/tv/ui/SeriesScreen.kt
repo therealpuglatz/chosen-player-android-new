@@ -63,19 +63,14 @@ internal fun SeriesWorkspace(vm: AppViewModel, state: AppUiState) {
                     }
                 }
             }
-            OutlinedTextField(
-                value = state.seriesSearchQuery,
-                onValueChange = { vm.onSeriesSearchQueryChanged(it) },
-                placeholder = { Text(Loc.t("Search series...", lang), color = TextMuted, fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = RoyalGold,
-                    unfocusedBorderColor = NavyBorder,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = TextPrimary
-                ),
-                modifier = Modifier.weight(1f).leaveWithArrows(state.seriesSearchQuery)
+            TvSearchField(
+                text = state.seriesSearchQuery,
+                hint = Loc.t("Search series...", lang),
+                lang = lang,
+                icon = Icons.Default.Search,
+                tint = RoyalGold,
+                modifier = Modifier.weight(1f),
+                onChange = { vm.onSeriesSearchQueryChanged(it) }
             )
             if (state.seriesSearchQuery.isNotEmpty()) {
                 TvActionButton(

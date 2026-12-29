@@ -11,7 +11,7 @@ import org.junit.Test
 /** What is marked with the remote when a screen opens, and after coming back to it. Hebrew, so the menu is on the right. */
 abstract class PlaceBase : PlaybackBase() {
     private fun views(v: View): List<View> = listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { views(g.getChildAt(it)) } } ?: emptyList())
-    private fun compose() = views(activity.get().window.decorView).first { it.javaClass.name.contains("AndroidComposeView") }
+    protected fun compose() = views(activity.get().window.decorView).first { it.javaClass.name.contains("AndroidComposeView") }
 
     protected fun marked(): Rect? {
         val r = compose().let { it.javaClass.getMethod("getFocusOwner").invoke(it) }.let { o -> o.javaClass.methods.first { it.name == "getFocusRect" }.invoke(o) } ?: return null
