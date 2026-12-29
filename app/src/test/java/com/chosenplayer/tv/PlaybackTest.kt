@@ -34,6 +34,7 @@ import kotlin.concurrent.thread
 /** 4096 bytes of payload = exactly the PCM size of one AAC frame, so the pass-through test decoder keeps real time. 44100 Hz stereo. */
 private const val FRAME = 4096 + 7
 private const val FPS = 44100.0 / 1024
+private const val PART_MS = 4_000L
 private val frame = ByteArray(FRAME).also {
     it[0] = 0xFF.toByte(); it[1] = 0xF1.toByte(); it[2] = 0x50
     it[3] = (0x80 or (FRAME shr 11)).toByte(); it[4] = ((FRAME shr 3) and 0xFF).toByte()
@@ -85,6 +86,8 @@ class FakeServer {
     @Volatile var freeze = false          // keeps connections open without data
     @Volatile var liveSeconds = Double.MAX_VALUE  // closes a broadcast cleanly after that much material
     @Volatile var archiveSeeks = true     // false: the archive comes without its length, so nobody can jump inside it
+    @Volatile var asPlaylist: (Hit) -> Boolean = { false }  // an address of a channel that brings a list of parts (HLS)
+    @Volatile var playlistHead = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n"
     @Volatile var archiveIsBroadcast = false  // the real format, where finding a place takes many requests
     @Volatile var archiveDelayMs = 0L         // how long the archive thinks before every answer
     @Volatile var silent: (Hit) -> Boolean = { false }  // connections that never get an answer
@@ -111,6 +114,24 @@ class FakeServer {
             code[path]?.let { out.write("HTTP/1.1 $it X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return }
             bodies.entries.firstOrNull { path.startsWith(it.key) }?.let { val b = it.value.toByteArray(); out.write("HTTP/1.1 200 OK\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(b); out.flush(); return }
             if (silent(hit)) { while (!s.isClosed && s.getInputStream().read() >= 0) Unit; return }
+            if (asPlaylist(hit)) {
+                // The provider sends the viewer on to another place, and the parts are written relative to it
+                out.write("HTTP/1.1 302 Found\r\nLocation: $base/elsewhere/index\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return
+            }
+            if (path == "/elsewhere/index") {
+                val first = android.os.SystemClock.uptimeMillis() / PART_MS
+                val b = buildString {
+                    append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:$first\n")
+                    for (i in first until first + 6) append("#EXTINF:${PART_MS / 1000.0},\npart$i.ts\n")
+                }.toByteArray()
+                out.write("${playlistHead}Content-Length: ${b.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(b); out.flush(); s.shutdownOutput(); Thread.sleep(100); return
+            }
+            if (path.startsWith("/elsewhere/part")) {
+                val n = path.substringAfter("part").substringBefore('.').toLong()
+                val blocks = (n * PART_MS * FPS / 1000).toLong() until ((n + 1) * PART_MS * FPS / 1000).toLong()
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: ${(blocks.last - blocks.first + 1) * Broadcast.SIZE}\r\nConnection: close\r\n\r\n".toByteArray())
+                for (b in blocks) out.write(Broadcast.block(b)); out.flush(); s.shutdownOutput(); Thread.sleep(100); return
+            }
             if (archiveIsBroadcast && path.startsWith("/timeshift")) { sendBroadcast(s, range); return }
             when {
                 path == "/list.m3u" -> {

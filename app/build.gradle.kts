@@ -38,8 +38,8 @@ android {
         minSdk = 24
         targetSdk = 35
         // Raise both numbers for every published version
-        versionCode = 336
-        versionName = "2.28"
+        versionCode = 337
+        versionName = "2.29"
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("int", "TELEGRAM_API_ID", "$telegramApiId")
         buildConfigField("String", "TELEGRAM_API_HASH", "\"$telegramApiHash\"")

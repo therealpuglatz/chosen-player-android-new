@@ -284,6 +284,7 @@ object Loc {
         "The connection was lost" to "החיבור לשידור אבד",
         "Press OK to try again" to "לחץ OK כדי לנסות שוב",
         "Stream timed out — server did not send video data" to "השרת לא שלח תמונה",
+        "The server sent something that is not a broadcast" to "השרת שלח משהו שאינו שידור",
         "Invalid stream URL returned by server" to "השרת החזיר כתובת לא תקינה",
         "Backup saved" to "הגיבוי נשמר בהצלחה",
         "Backup restored" to "הגיבוי שוחזר בהצלחה",

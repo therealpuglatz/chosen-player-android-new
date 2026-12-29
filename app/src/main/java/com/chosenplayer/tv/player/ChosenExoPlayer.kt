@@ -126,6 +126,7 @@ class ChosenExoPlayer(private val context: Context) {
         const val HTTP_REFUSED = 458
         private val SOUND_ERRORS = listOf(PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED, PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)
         const val SERVER_REFUSED = "The server refuses to play (458)"
+        const val NOT_VIDEO = "The server sent something that is not a broadcast"
         private const val START_TIMEOUT_MS = 8_000L
         private const val RESTART_TIMEOUT_MS = 15_000L
         private const val TELEGRAM_START_MS = 40_000L // many files keep their index at the end, and it is brought first
@@ -202,6 +203,13 @@ class ChosenExoPlayer(private val context: Context) {
         .setAllowCrossProtocolRedirects(true)
 
     @Volatile private var useNativeHttp: Boolean = false
+
+    // Providers send some channels on to another source, and then an address that ends with .ts brings a list of parts (HLS, DASH).
+    // The library goes by the address, so what really came is noted here.
+    @Volatile private var answerType: String = ""
+    @Volatile private var playlistType: String? = null
+    private var openAs: String? = null
+    private var wrongAnswer: String? = null // told when also the other address of the broadcast does not help
     @Volatile private var configuredGlobalUa: String = ""
     @Volatile var activeLiveChannelKey: String = ""
         private set
@@ -233,27 +241,30 @@ class ChosenExoPlayer(private val context: Context) {
                 ct.startsWith("text/")
             shouldTee = !isMetaOrPlaylist
             inspectedFirstChunk = false
+            answerType = ct.substringBefore(';').trim()
+            if (ct.contains("mpegurl")) playlistType = MimeTypes.APPLICATION_M3U8
+            else if (ct.contains("dash+xml")) playlistType = MimeTypes.APPLICATION_MPD
             return len
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             val n = upstream.read(buffer, offset, length)
-            if (n > 0 && shouldTee) {
-                if (!inspectedFirstChunk) {
-                    inspectedFirstChunk = true
-                    val head = String(buffer, offset, minOf(n, 16), Charsets.US_ASCII).trimStart()
-                    if (head.startsWith("#EXTM3U") || head.startsWith("<!DOCTYPE", true) ||
-                        head.startsWith("<html", true) || head.startsWith("<MPD", true) ||
-                        head.startsWith("WEBVTT", true)
-                    ) {
-                        shouldTee = false
-                    }
+            if (n > 0 && !inspectedFirstChunk) {
+                inspectedFirstChunk = true
+                val head = String(buffer, offset, minOf(n, 64), Charsets.UTF_8).trimStart('\uFEFF', ' ', '\r', '\n', '\t')
+                if (head.startsWith("#EXTM3U")) playlistType = MimeTypes.APPLICATION_M3U8
+                else if (head.contains("<MPD")) playlistType = MimeTypes.APPLICATION_MPD
+                if (head.startsWith("#EXTM3U") || head.startsWith("<!DOCTYPE", true) ||
+                    head.startsWith("<html", true) || head.startsWith("<MPD", true) ||
+                    head.startsWith("WEBVTT", true)
+                ) {
+                    shouldTee = false
                 }
-                if (shouldTee) {
-                    val tap = activeRecordingTap
-                    if (tap != null && _state.value.isLive && activeLiveChannelKey == tap.channelKey) {
-                        runCatching { tap.onBytes(buffer, offset, n) }
-                    }
+            }
+            if (n > 0 && shouldTee) {
+                val tap = activeRecordingTap
+                if (tap != null && _state.value.isLive && activeLiveChannelKey == tap.channelKey) {
+                    runCatching { tap.onBytes(buffer, offset, n) }
                 }
             }
             return n
@@ -482,6 +493,9 @@ class ChosenExoPlayer(private val context: Context) {
                 armStallWatchdog(freezeTimeoutMs())
                 return
             }
+        } else if (!hasPlayed && retryStage == LAST_PROFILE && wrongAnswer != null) {
+            showError(wrongAnswer!!)
+            return
         } else if (!hasPlayed && ((isHttp && tryNextFallbackProfile(408)) || askForFreshLink(408))) {
             return
         }
@@ -604,6 +618,14 @@ class ChosenExoPlayer(private val context: Context) {
                     return
                 }
                 val httpCode = httpCodeOf(error.cause)
+                val notVideo = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                val list = playlistType
+                if (notVideo && isHttp && list != null && openAs == null) {
+                    openAs = list
+                    launch(profileFor(retryStage) ?: profileFor(0)!!)
+                    return
+                }
+                if (notVideo && !hasPlayed) wrongAnswer = errorDetail(error)
                 if (httpCode == HTTP_REFUSED) {
                     refusals++
                     if (!askForReconnect(refused = true)) showError(SERVER_REFUSED)
@@ -630,7 +652,8 @@ class ChosenExoPlayer(private val context: Context) {
                     if (!askForFreshLink(httpCode)) showError(errorDetail(error))
                     return
                 }
-                if (isHttp && tryNextFallbackProfile(httpCode)) return
+                if (isHttp && tryNextFallbackProfile(httpCode, notVideo)) return
+                wrongAnswer?.let { showError(it); return }
                 if ((rejected || (!_state.value.isLive && httpCode == 408)) && askForFreshLink(httpCode)) return
                 if (connectionProblem && askForReconnect()) return
                 showError(errorDetail(error))
@@ -641,7 +664,10 @@ class ChosenExoPlayer(private val context: Context) {
     private fun errorDetail(error: PlaybackException): String = when (val code = httpCodeOf(error.cause)) {
         401, 403 -> "The server refuses to play this ($code)"
         404, 410 -> "The server does not have this file ($code)"
-        else -> generateSequence<Throwable>(error) { it.cause }.take(6).firstNotNullOfOrNull { (it as? TelegramError)?.text }
+        // The kind of the answer helps to understand a report of a viewer
+        else -> if (isHttp && error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
+            listOf(NOT_VIDEO, answerType.take(60)).filter { it.isNotEmpty() }.joinToString("\n")
+        } else generateSequence<Throwable>(error) { it.cause }.take(6).firstNotNullOfOrNull { (it as? TelegramError)?.text }
             ?: listOfNotNull(error.errorCodeName, error.cause?.message?.take(120)).joinToString(": ")
     }
 
@@ -763,11 +789,16 @@ class ChosenExoPlayer(private val context: Context) {
         }
     }
 
-    private fun tryNextFallbackProfile(httpCode: Int?): Boolean {
+    private fun tryNextFallbackProfile(httpCode: Int?, notVideo: Boolean = false): Boolean {
         val isHttpAccessOrMethodErr = httpCode in listOf(401, 403, 404, 405, 406, 408, 429, 500, 502, 503)
         while (retryStage < LAST_PROFILE) {
-            if (!isHttpAccessOrMethodErr && retryStage >= 2) return false
+            if (!isHttpAccessOrMethodErr && retryStage >= 2) {
+                // Asking as another player does not change what comes, but the other address of a broadcast may
+                if (!notVideo || !_state.value.isLive) return false
+                retryStage = LAST_PROFILE - 1
+            }
             retryStage++
+            if (retryStage == LAST_PROFILE) openAs = null
             val profile = profileFor(retryStage) ?: continue
             launch(profile)
             return true
@@ -831,7 +862,11 @@ class ChosenExoPlayer(private val context: Context) {
         setSubtitleDelay(0L)
         forgetFrameRate()
         currentStartPosMs = startPositionMs
-        if (!onlyOneTry) retryStage = 0
+        if (!onlyOneTry) {
+            retryStage = 0
+            openAs = null
+        }
+        wrongAnswer = null
         refusals = 0
         hasPicture = false
         hasPlayed = false
@@ -902,6 +937,8 @@ class ChosenExoPlayer(private val context: Context) {
         meter = FrameRateMeter()
         renderersFactory.subtitleTiming.lines = null
         useNativeHttp = profile.useNative
+        answerType = ""
+        playlistType = null
         val cleanHeaders = HashMap<String, String>()
         profile.headers.forEach { (k, v) -> if (v.isNotBlank()) cleanHeaders[k] = v }
         val ua = cleanHeaders["User-Agent"] ?: UA_VLC
@@ -913,7 +950,10 @@ class ChosenExoPlayer(private val context: Context) {
 
         val externalSubtitleFile = currentSubtitleFile
         val itemBuilder = MediaItem.Builder().setUri(Uri.parse(profile.url))
-        if (_state.value.isLive) {
+        if (openAs != null) {
+            // Its own list says how far from the present it can be played
+            itemBuilder.setMimeType(openAs)
+        } else if (_state.value.isLive) {
             itemBuilder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
                     .setTargetOffsetMs(3_500L)

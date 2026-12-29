@@ -55,7 +55,7 @@ internal fun isolated(name: String): String = "\u2068$name\u2069"
 /** What the viewer has to know about a stream that does not play. Null while there is nothing to tell. */
 internal fun playerNote(player: PlayerUiState, account: AccountInfo?, lang: String): String? = when {
     player.errorMessage == ChosenExoPlayer.SERVER_REFUSED -> refusedText(account, lang)
-    player.errorMessage != null -> Loc.t(player.errorMessage, lang)
+    player.errorMessage != null -> player.errorMessage.split("\n").joinToString("\n") { Loc.t(it, lang) }
     player.isRefused -> refusedText(account, lang) + "\n" + Loc.t("Trying again soon...", lang)
     player.isReconnecting -> Loc.t("Reconnecting...", lang)
     else -> null
