@@ -25,12 +25,12 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/** The app fell while the last channel was playing, and is opened again. */
-class AfterFaultTest : PlaceBase() {
-    private val app get() = RuntimeEnvironment.getApplication()
-    private val lists get() = server.count("/list.m3u")
+/** The app fell while the last channel was playing, and is opened again. One test in a class: each needs a process of its own. */
+abstract class AfterFaultBase : PlaceBase() {
+    protected val app get() = RuntimeEnvironment.getApplication()
+    protected val lists get() = server.count("/list.m3u")
 
-    private fun fallAndOpen(): Int {
+    protected fun fallAndOpen(): Int {
         vm.playChannel(ch(2)); awaitPlaying("channel"); run(500)
         FaultLog.addFault(IllegalStateException("the outer one", IllegalArgumentException("the first reason")), "in main")
         FaultLog.saveNow()
@@ -45,11 +45,13 @@ class AfterFaultTest : PlaceBase() {
         assertTrue("$shown", shown.any { "the first reason" in it } && shown.size == 16)
         return before
     }
-    private fun goneOn() {
+    protected fun goneOn() {
         run(300); vm = ViewModelProvider(activity.get())[AppViewModel::class.java]
         assertNull(LastClosing.reason); assertEquals(ArchivePlace(), AppStorage(app).loadArchivePlace())
     }
+}
 
+class AfterFaultGoOnTest : AfterFaultBase() {
     @Test fun goesOnWithoutPlaying() {
         val before = fallAndOpen()
         key(KeyEvent.KEYCODE_DPAD_CENTER); goneOn()
@@ -60,7 +62,9 @@ class AfterFaultTest : PlaceBase() {
         activity.pause().stop().destroy(); run(500)
         FaultLog.open(app.filesDir, "the third one"); LastClosing.look(app); assertNull(LastClosing.reason)
     }
+}
 
+class AfterFaultWithoutServerTest : AfterFaultBase() {
     @Test fun settingsAreReachedWithoutTheServer() {
         val before = fallAndOpen()
         press(left); key(KeyEvent.KEYCODE_DPAD_CENTER); goneOn()
@@ -71,7 +75,9 @@ class AfterFaultTest : PlaceBase() {
         assertTrue(text, text.contains("the first reason") && text.contains("are free on the device")); assertFalse(text.contains("127.0.0.1"))
         vm.connectServer("s"); await("connected when asked") { vm.ui.value.servers.single().connected }
     }
+}
 
+class FailingButtonTest : PlaceBase() {
     @Test fun aButtonThatFailsDoesNotCloseTheApp() {
         vm.programButton("${KeyEvent.KEYCODE_PROG_RED}", RemoteAction.PIP); vm.playChannel(ch(1)); awaitPlaying("channel")
         vm.onRequestPip = { throw IllegalStateException("no such place") }
