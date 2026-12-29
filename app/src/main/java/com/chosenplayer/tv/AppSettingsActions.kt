@@ -1,6 +1,7 @@
 package com.chosenplayer.tv
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -92,7 +93,7 @@ internal fun AppViewModel.hideServersInReport() {
     }
 }
 
-private fun hideInReport(servers: List<ServerProfile>) {
+internal fun hideInReport(servers: List<ServerProfile>) {
     val words = servers.flatMap { server ->
         val inAddress = listOf(server.url, server.customEpgUrl).flatMap { url ->
             url.substringAfter('?', "").split('&').filter { it.substringBefore('=').lowercase() in listOf("username", "password", "token", "mac") }.map { Uri.decode(it.substringAfter('=', "")) }
@@ -108,7 +109,7 @@ fun AppViewModel.openFaultReport() {
     viewModelScope.launch {
         val text = kotlinx.coroutines.withContext(Dispatchers.Default) {
             hideInReport(_ui.value.servers.map { it.profile })
-            FaultLog.clean(reportHeader()) + "\n\n" + FaultLog.text() + "\n"
+            faultReportText(getApplication(), _ui.value.appSettings, _ui.value.servers)
         }
         val server = BackupTransferServer(_ui.value.language, null, text) { false }
         val ip = PhonePairingServer.detectLanIpAddress()
@@ -124,14 +125,15 @@ fun AppViewModel.closeFaultReport() {
     if (_ui.value.faultReport != null) _ui.value = _ui.value.copy(faultReport = null)
 }
 
-private fun AppViewModel.reportHeader(): String {
-    val s = _ui.value.appSettings
-    return listOf(
+internal fun faultReportText(context: Context, s: AppSettings, servers: List<RuntimeServerState>): String {
+    val head = listOf(
         "Chosen Player ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}), Android TV",
         "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}), ${Build.SUPPORTED_ABIS.joinToString()}",
         "buffer=${s.bufferSize}, decoder=${s.decoderMode}, tunneling=${s.enableTunneling}, afr=${s.enableAfr}, own user agent=${s.globalUserAgent.isNotBlank()}",
-        "servers: " + _ui.value.servers.joinToString { "${it.profile.type}${if (it.connected) " connected" else ""}${if (it.profile.customUserAgent.isNotBlank()) " with its own user agent" else ""}" }
+        memoryText(context),
+        "servers: " + servers.joinToString { "${it.profile.type}${if (it.connected) " connected" else ""}${if (it.profile.customUserAgent.isNotBlank()) " with its own user agent" else ""}" }
     ).joinToString("\n")
+    return FaultLog.clean(head) + "\n\n" + FaultLog.text() + "\n"
 }
 
 // ==================== BACKUP & RESTORE ====================

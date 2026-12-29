@@ -13,6 +13,7 @@ import com.chosenplayer.tv.media.SubtitleService
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.pairing.PhonePairingServer
 import com.chosenplayer.tv.player.ChosenExoPlayer
+import com.chosenplayer.tv.player.FaultLog
 import com.chosenplayer.tv.player.ReconnectPolicy
 import com.chosenplayer.tv.recording.RecordingCenter
 import com.chosenplayer.tv.sources.*
@@ -121,6 +122,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val startupServerId = settings.lastServerId
             .takeIf { it.isNotBlank() && savedServers.any { s -> s.id == it } }
 
+        // After the app closed by itself it does less by itself
+        val startMode = LastClosing.takeStartMode()
+        val connects = startupServerId != null && startMode != StartMode.WITHOUT_SERVER
+
         archivePlace = storage.loadArchivePlace()
         applyAppThemePreset(settings.themeId)
         player.applySettings(settings)
@@ -174,15 +179,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             watchlist = loadedWatchlist,
             servers = savedServers.map { RuntimeServerState(profile = it, statusText = "Offline") },
             activeServerId = startupServerId ?: savedServers.firstOrNull()?.id,
-            section = if (startupServerId == null) MainSection.SERVERS else MainSection.LIVE_TV,
-            autoConnectingOnStartup = startupServerId != null
+            section = if (connects) MainSection.LIVE_TV else MainSection.SERVERS,
+            autoConnectingOnStartup = connects
         )
 
         watchTelegram()
 
-        if (startupServerId != null) {
+        if (startupServerId != null && connects) {
             // Right after the TV turns on the network is often not ready yet
-            connectServer(startupServerId, autoOpenLastChannel = true, retries = 3)
+            connectServer(startupServerId, autoOpenLastChannel = startMode == StartMode.USUAL, retries = 3)
         }
 
         viewModelScope.launch {
@@ -199,7 +204,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (appVisible) {
                     val minute = System.currentTimeMillis() / 60_000L
                     if (minute != _ui.value.clockMinute) _ui.value = _ui.value.copy(clockMinute = minute)
-                    if (tick % 60 == 0 && _ui.value.appSettings.autoSyncEpg && epgEngine.isSyncDue()) syncEpg(false)
+                    if (tick % 60 == 0 && _ui.value.appSettings.autoSyncEpg && epgEngine.isSyncDue() &&
+                        (startMode != StartMode.WITHOUT_SERVER || _ui.value.servers.any { it.connected })
+                    ) syncEpg(false)
                 }
                 val endMs = _ui.value.sleepTimerEndMs
                 if (endMs > 0L) {
@@ -224,7 +231,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             delay(1500)
-            if (settings.autoSyncEpg) syncEpg(false)
+            if (settings.autoSyncEpg && startMode != StartMode.WITHOUT_SERVER) syncEpg(false)
         }
         viewModelScope.launch {
             delay(4000)
@@ -305,6 +312,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (sec != MainSection.RADIO && _ui.value.playingRadioStation != null) stopPlayback()
         if (sec != MainSection.TELEGRAM) onTelegramLeft()
         _ui.value = _ui.value.copy(section = sec)
+        FaultLog.add("screen: $sec")
+        FaultLog.save()
         when (sec) {
             MainSection.TELEGRAM -> onTelegramOpened()
             MainSection.ARCHIVE -> resolveConnectedServerId()?.let { readPast(it, searching = false) }

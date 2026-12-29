@@ -147,6 +147,7 @@ class EpgEngine(
     /** Returns false when there is nothing to show from this source. */
     private fun load(src: EpgSourceConfig, force: Boolean): Boolean {
         if (!force && loadedSources.containsKey(src.Url) && isFresh(cacheFile(src.Url))) return true
+        if (!loadedSources.containsKey(src.Url) && GuideMemory.isAbove(GuideMemory.ENOUGH)) return false
         val data = runCatching { downloadAndParse(src, force, useOldFile = !loadedSources.containsKey(src.Url)) }.getOrNull()
         if (data.isNullOrEmpty()) return false
         loadedSources[src.Url] = data
@@ -287,6 +288,7 @@ class EpgEngine(
         bgScope.launch {
             var anyLoaded = false
             for (src in matching) {
+                if (GuideMemory.isAbove(GuideMemory.ENOUGH)) break
                 val data = runCatching { downloadAndParse(src, false) }.getOrNull()
                 if (!data.isNullOrEmpty()) {
                     loadedSources[src.Url] = data

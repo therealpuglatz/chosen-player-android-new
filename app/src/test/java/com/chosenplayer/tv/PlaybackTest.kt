@@ -193,6 +193,7 @@ abstract class PlaybackBase {
 
     protected var step = 20L
     @Before fun start() {
+        MainActivity.failsLoudly = true
         // Otherwise every animation frame moves the clock, and a spinner makes minutes pass in one step
         android.provider.Settings.Global.putFloat(app.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         // The library's test decoder drops audio, so time would never move: pass the bytes through instead

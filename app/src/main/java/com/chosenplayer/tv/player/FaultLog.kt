@@ -24,15 +24,20 @@ object FaultLog {
     @Volatile private var words: Set<String> = emptySet()
     @Volatile private var hosts: List<String> = emptyList() // the longest first
 
+    /** The run before this one ended with a fault that was written here. */
+    @Volatile var closedByFault = false
+        private set
+
     fun open(folder: File, version: String) {
         val saved = File(folder, "fault-log.txt")
         val old = runCatching { saved.readLines() }.getOrDefault(emptyList())
+        closedByFault = old.drop(old.indexOfLast { STARTED in it } + 1).any { FAULT in it }
         synchronized(lines) {
             lines.clear()
             lines.addAll(old.takeLast(MAX_LINES - 1))
         }
         file = saved
-        add("---- the app started, version $version")
+        add("$STARTED, version $version")
     }
 
     /** User names, passwords, MAC addresses and the hosts of the servers. A word that was hidden once stays hidden. */
@@ -75,6 +80,16 @@ object FaultLog {
         }
     }
 
+    /** Called when the app is about to fall. The first reason is the important one, and it is the last in a long text. */
+    fun addFault(error: Throwable, about: String) {
+        add("$FAULT $about")
+        val chain = generateSequence(error) { it.cause }.take(8).toList()
+        if (chain.size > 1) lined(chain.last(), 14)
+        lined(error, 40)
+    }
+
+    private fun lined(error: Throwable, count: Int) = error.stackTraceToString().lines().filter { it.isNotBlank() }.take(count).forEach { add("$FAULT $it") }
+
     fun save() {
         runCatching { writer.execute { saveNow() } }
     }
@@ -83,11 +98,13 @@ object FaultLog {
         val target = file ?: return
         val text = text()
         runCatching {
-            val part = File(target.path + ".part")
-            part.writeText(text)
-            if (!part.renameTo(target)) {
-                target.delete()
-                part.renameTo(target)
+            synchronized(writer) {
+                val part = File(target.path + ".part")
+                part.writeText(text)
+                if (!part.renameTo(target)) {
+                    target.delete()
+                    part.renameTo(target)
+                }
             }
         }
     }
@@ -96,6 +113,23 @@ object FaultLog {
     fun text(): String = synchronized(lines) { lines.toList() }.joinToString("\n") { clean(it) }
 
     fun last(count: Int): List<String> = synchronized(lines) { lines.takeLast(count) }.map { clean(it) }
+
+    /** What is known about the last closing, for a photo of the screen. */
+    fun aboutClosing(count: Int, isFault: Boolean): List<String> {
+        val all = synchronized(lines) { lines.toList() }
+        // Of the last run that has such lines
+        fun linesWith(mark: String): List<String> {
+            val end = all.indexOfLast { mark in it }
+            if (end < 0) return emptyList()
+            return all.subList(all.subList(0, end).indexOfLast { STARTED in it } + 1, end + 1).filter { mark in it }
+        }
+        val told = linesWith("closed by the system:")
+        val fault = if (isFault) linesWith(FAULT) else emptyList()
+        return (fault.take((count - minOf(told.size, 4)).coerceAtLeast(0)) + told).take(count).map { clean(it) }
+    }
+
+    private const val STARTED = "---- the app started"
+    private const val FAULT = "closed by a fault:"
 
     // ==================== HIDING ====================
 

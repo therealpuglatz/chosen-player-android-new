@@ -20,11 +20,23 @@ class ChosenApp : Application() {
         val usual = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
-                error.stackTraceToString().lines().take(40).forEach { FaultLog.add("closed by a fault: $it") }
+                FaultLog.addFault(error, "in ${thread.name}, ${memoryText()}")
                 FaultLog.saveNow()
             }
             usual?.uncaughtException(thread, error)
         }
+        LastClosing.look(this)
+    }
+
+    private var memoryLevel = 0
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // The levels of an app that is seen
+        if (level !in 5..15 || level == memoryLevel) return
+        memoryLevel = level
+        FaultLog.add("the TV is short of memory ($level): ${memoryText(this)}")
+        FaultLog.save()
     }
 
     /** One for the whole app: the screens, the recording service and the alarms share it. */

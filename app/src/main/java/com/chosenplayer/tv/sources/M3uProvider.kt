@@ -50,7 +50,8 @@ class M3uProvider(
         }
         onProgress("Parsing M3U channels...")
         withContext(Dispatchers.Default) { parse(text) }
-        listServer?.let { askForArchive(it) }
+        // A list of many thousands takes long, and the screen must go on answering
+        listServer?.let { withContext(Dispatchers.Default) { askForArchive(it) } }
     }
 
     /** The list works also without this answer. */

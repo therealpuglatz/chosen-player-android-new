@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.model.*
+import com.chosenplayer.tv.player.FaultLog
 import com.chosenplayer.tv.sources.*
 import com.chosenplayer.tv.storage.SecretStore
 import kotlinx.coroutines.Dispatchers
@@ -204,6 +205,9 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
                 )
             }
 
+            FaultLog.add("connected (${p.type}): ${liveChs.size} channels, ${liveChs.count { it.hasArchive }} with an archive, ${provider.providerEpgUrls.size} guides, ${memoryText()}")
+            FaultLog.save()
+
             val curSettings = storage.loadSettings()
             storage.saveSettings(curSettings.copy(lastServerId = serverId))
 
@@ -248,6 +252,8 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
                     showBanner("Recording...", recording.channelName)
                 } else {
                     val open = {
+                        FaultLog.add("opens by itself: ${if (archiveCh != null) "the program from the archive" else "the last channel"}")
+                        FaultLog.save()
                         if (archiveCh != null) {
                             playCatchupProgram(archiveCh, archivePlace.program, archivePlace.positionMs)
                         } else {
@@ -295,6 +301,8 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
                         if (providers[serverId] !== provider) return@launch
                         val typed = p.customEpgUrl.trim()
                         epgEngine.setServerGuide(serverId, if (typed.isNotEmpty()) listOf(typed) else provider.providerEpgUrls, liveChs)
+                        FaultLog.add("the guide of the server is ready: ${memoryText()}")
+                        FaultLog.save()
                         retriggerLiveEpgSearchIfActive()
                     }
                 }

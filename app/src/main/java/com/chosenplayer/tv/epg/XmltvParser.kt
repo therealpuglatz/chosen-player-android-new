@@ -29,6 +29,7 @@ object XmltvParser {
     private const val MAX_DESCRIPTION = 600
     private const val DESCRIPTIONS_BUDGET = 10_000_000
     private const val HOUR = 3_600_000L
+    private const val CHECK_MEMORY_EVERY = 2_000
 
     // What was shown in the last days is only for the search in the archive. It has a limit of its own, so it never pushes out what is on now
     private const val MAX_PAST_PROGRAMS = 60_000
@@ -72,6 +73,8 @@ object XmltvParser {
         var pastCount = 0
         var progPast = false
         var descriptionsLeft = DESCRIPTIONS_BUDGET
+
+        var read = 0
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT && programCount < MAX_PROGRAMS) {
@@ -130,6 +133,8 @@ object XmltvParser {
                     when (parser.name) {
                         "channel" -> currentChannel = null
                         "programme" -> {
+                            // What was read until here is a shorter guide, and that is better than an app that closes
+                            if (++read % CHECK_MEMORY_EVERY == 0 && GuideMemory.isAbove(GuideMemory.FULL)) break
                             val chId = progChannelId
                             if (chId != null && progTitle.isNotEmpty()) {
                                 val entry = channels.getOrPut(chId) {
