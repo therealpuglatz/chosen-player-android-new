@@ -26,8 +26,8 @@ import androidx.compose.ui.unit.sp
 import com.chosenplayer.tv.BuildConfig
 import com.chosenplayer.tv.MainSection
 import com.chosenplayer.tv.R
-import com.chosenplayer.tv.RuntimeServerState
 import com.chosenplayer.tv.i18n.Loc
+import com.chosenplayer.tv.model.RuntimeServerState
 import com.chosenplayer.tv.ui.components.TvNavRailButton
 import com.chosenplayer.tv.ui.theme.*
 import java.text.SimpleDateFormat
