@@ -168,7 +168,8 @@ class PicturesOfPartsTest {
         // This is the fault: more samples than pictures
         val cut = samplesOf(before, channel(marks = true)); assertTrue("$cut", cut > 310)
         val whole = samplesOf(BroadcastStreams(), channel(marks = true)); assertTrue("$whole", whole in 298..300)
-        val unmarked = samplesOf(BroadcastStreams(), channel(marks = false)); assertTrue("$unmarked", unmarked in 298..300)
+        // Without marks nothing changes. The library gives the settings that come before a full picture as samples of their own
+        assertEquals("as it always was", samplesOf(before, channel(marks = false)), samplesOf(BroadcastStreams(), channel(marks = false)))
         // Joined in the middle of a packet
         val joined = samplesOf(BroadcastStreams(), channel(marks = true).let { it.copyOfRange(188 * 20 + 57, it.size) }); assertTrue("$joined", joined in 280..300)
         assertEquals("the second try reads as it always was", cut, samplesOf(BroadcastStreams().apply { withoutMarks = true }, channel(marks = true)))

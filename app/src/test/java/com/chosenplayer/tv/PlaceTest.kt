@@ -27,7 +27,15 @@ abstract class PlaceBase : PlaybackBase() {
     protected val left = KeyEvent.KEYCODE_DPAD_LEFT; protected val right = KeyEvent.KEYCODE_DPAD_RIGHT
 
     protected fun movies(n: Int) = (0 until n).map { VodItem("s", "m$it", "Movie $it", categoryId = "v", streamUrl = "${server.base}/movie/$it") }
-    protected fun open(section: MainSection, name: String = section.name) { vm.setSection(section); look(name) }
+    protected fun open(section: MainSection, name: String = section.name) { vm.setSection(section); look(name); settle(name) }
+    /** The screen looks for the place from before in real time, and the clock of the test runs faster than that. */
+    private fun settle(name: String) {
+        val from = System.nanoTime(); fun waited() = (System.nanoTime() - from) / 1_000_000
+        fun isThere() = marked().let { it != null && it.right < 1792 }
+        if (isThere()) return
+        while (!isThere() && waited() < 1_200) { run(40); shoot("f-late") }
+        note("$name was marked ${waited()}ms late: ${marked()}")
+    }
 }
 
 class PlaceEveryScreenTest : PlaceBase() {
