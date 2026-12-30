@@ -170,8 +170,10 @@ class PicturesOfPartsTest {
         val whole = samplesOf(BroadcastStreams(), channel(marks = true)); assertTrue("$whole", whole in 298..300)
         // Without marks nothing changes. The library gives the settings that come before a full picture as samples of their own
         assertEquals("as it always was", samplesOf(before, channel(marks = false)), samplesOf(BroadcastStreams(), channel(marks = false)))
-        // Joined in the middle of a packet
-        val joined = samplesOf(BroadcastStreams(), channel(marks = true).let { it.copyOfRange(188 * 20 + 57, it.size) }); assertTrue("$joined", joined in 280..300)
+        // Joined in the middle of a packet. This channel lists what is in it once in 100 pictures, so the first 100 are never shown
+        val late = channel(marks = true).let { it.copyOfRange(188 * 20 + 57, it.size) }
+        val joined = samplesOf(BroadcastStreams(), late); assertTrue("$joined", joined in 198..200)
+        val joinedCut = samplesOf(before, late); assertTrue("$joinedCut", joinedCut > 205)
         assertEquals("the second try reads as it always was", cut, samplesOf(BroadcastStreams().apply { withoutMarks = true }, channel(marks = true)))
     }
 
