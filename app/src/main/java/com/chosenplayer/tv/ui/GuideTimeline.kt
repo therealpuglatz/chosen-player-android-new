@@ -81,11 +81,11 @@ internal fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
     val offsetMinutes = activeServer.profile.epgOffsetMinutes
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val dayFmt = remember { SimpleDateFormat("dd/MM", Locale.getDefault()) }
-    val nowMs = System.currentTimeMillis()
+    val nowMs = remember(state.clockMinute, state.epgGridOffsetHours) { System.currentTimeMillis() }
     val windowStartMs = nowMs / HALF_HOUR_MS * HALF_HOUR_MS + state.epgGridOffsetHours * HOUR_MS
     val listState = rememberLazyListState()
-    val screenFocus = LocalScreenFocus.current
-    var marked by remember { mutableStateOf<Pair<ChannelItem, EpgProgram?>?>(null) }
+    // Read only by the line above the guide, so that an arrow does not draw all the programs again
+    val marked = remember { mutableStateOf<Pair<ChannelItem, EpgProgram?>?>(null) }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -93,22 +93,7 @@ internal fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            val (channel, program) = marked ?: (channels.first() to null)
-            val shown = program ?: vm.epgEngine.resolve(offsetMinutes, channel).programs.firstOrNull { it.isLiveAt(nowMs) }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = shown?.title ?: channel.name,
-                    color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = isolated(channel.name) + if (shown != null) "  ·  ${timeFmt.format(Date(shown.startUtcMs))}–${timeFmt.format(Date(shown.endUtcMs))}" else "",
-                    color = RoyalGoldLight, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = shown?.description.orEmpty(),
-                    color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
+            MarkedProgram(vm, marked, channels.first(), offsetMinutes, state.epgRevision, state.clockMinute, timeFmt, Modifier.weight(1f))
             TvActionButton(text = "\u200E-2h", accentColor = NavySurface, onClick = { vm.shiftEpgGridHours(-2) })
             TvActionButton(
                 text = Loc.t("Now", lang),
@@ -142,23 +127,17 @@ internal fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         itemsIndexed(channels, key = { idx, ch -> "grid_${idx}_${ch.uniqueKey}" }) { idx, ch ->
-                            val programs = remember(ch.uniqueKey, offsetMinutes, state.epgRevision) { vm.epgEngine.resolve(offsetMinutes, ch).programs }
                             GuideRow(
                                 vm = vm,
                                 channel = ch,
                                 isFirst = idx == 0,
-                                blocks = remember(programs, windowStartMs) { guideBlocks(programs, windowStartMs, WINDOW_MS) },
+                                offsetMinutes = offsetMinutes,
+                                revision = state.epgRevision,
+                                windowStartMs = windowStartMs,
                                 timeWidth = timeWidth,
                                 nowMs = nowMs,
                                 lang = lang,
-                                onMarked = { marked = ch to it },
-                                onPastEnd = { last ->
-                                    val next = programs.filter { it.startUtcMs > last.startUtcMs }.minByOrNull { it.startUtcMs }
-                                    if (next != null) {
-                                        vm.shiftEpgGridHours(hoursToShow(next.startUtcMs, windowStartMs))
-                                        screenFocus?.jumpTo(programSpot(ch, next))
-                                    }
-                                }
+                                marked = marked
                             )
                         }
                     }
@@ -172,6 +151,37 @@ internal fun EpgGridWorkspace(vm: AppViewModel, state: AppUiState) {
     }
 }
 
+/** What is marked in the guide, above it. */
+@Composable
+private fun MarkedProgram(
+    vm: AppViewModel,
+    marked: State<Pair<ChannelItem, EpgProgram?>?>,
+    first: ChannelItem,
+    offsetMinutes: Int,
+    revision: Int,
+    minute: Long,
+    timeFmt: SimpleDateFormat,
+    modifier: Modifier
+) {
+    val (channel, program) = marked.value ?: (first to null)
+    val now = rememberProgramNow(vm, offsetMinutes, channel, revision, minute)
+    val shown = program ?: now
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = shown?.title ?: channel.name,
+            color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = isolated(channel.name) + if (shown != null) "  ·  ${timeFmt.format(Date(shown.startUtcMs))}–${timeFmt.format(Date(shown.endUtcMs))}" else "",
+            color = RoyalGoldLight, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = shown?.description.orEmpty(),
+            color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 private fun programSpot(channel: ChannelItem, program: EpgProgram) = "p_${channel.uniqueKey}_${program.startUtcMs}"
 
 @Composable
@@ -179,19 +189,28 @@ private fun GuideRow(
     vm: AppViewModel,
     channel: ChannelItem,
     isFirst: Boolean,
-    blocks: List<GuideBlock>,
+    offsetMinutes: Int,
+    revision: Int,
+    windowStartMs: Long,
     timeWidth: Dp,
     nowMs: Long,
     lang: String,
-    onMarked: (EpgProgram?) -> Unit,
-    onPastEnd: (EpgProgram) -> Unit
+    marked: MutableState<Pair<ChannelItem, EpgProgram?>?>
 ) {
+    val screenFocus = LocalScreenFocus.current
+    val programs = rememberGuide(vm, offsetMinutes, channel, revision)?.programs.orEmpty()
+    val blocks = remember(programs, windowStartMs) { guideBlocks(programs, windowStartMs, WINDOW_MS) }
+    fun goPast(last: EpgProgram) {
+        val next = programs.filter { it.startUtcMs > last.startUtcMs }.minByOrNull { it.startUtcMs } ?: return
+        vm.shiftEpgGridHours(hoursToShow(next.startUtcMs, windowStartMs))
+        screenFocus?.jumpTo(programSpot(channel, next))
+    }
     val forward = if (LocalLayoutDirection.current == LayoutDirection.Rtl) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
     Row(modifier = Modifier.fillMaxWidth().height(ROW_HEIGHT)) {
         TvFocusCardStateful(
             onClick = { vm.playChannel(channel, goFullscreen = true) },
             onLongClick = { vm.openChannelContextMenu(channel) },
-            onFocused = { onMarked(null) },
+            onFocused = { marked.value = channel to null },
             focusedScale = 1f,
             modifier = Modifier.width(CHANNEL_WIDTH - 5.dp).fillMaxHeight().focusSpot("ch_${channel.uniqueKey}", start = isFirst)
         ) { focused ->
@@ -229,7 +248,7 @@ private fun GuideRow(
                             }
                         },
                         onLongClick = { vm.openChannelContextMenu(channel) },
-                        onFocused = { onMarked(program) },
+                        onFocused = { marked.value = channel to program },
                         selected = isLive,
                         containerColor = if (isPast) NavyPanel else NavySurface,
                         cornerRadius = 8.dp,
@@ -241,7 +260,7 @@ private fun GuideRow(
                             .focusSpot(programSpot(channel, program))
                             .onPreviewKeyEvent {
                                 val past = i == blocks.lastIndex && it.type == KeyEventType.KeyDown && it.nativeKeyEvent.keyCode == forward
-                                if (past) onPastEnd(program)
+                                if (past) goPast(program)
                                 past
                             }
                     ) {

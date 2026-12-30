@@ -3,6 +3,7 @@ package com.chosenplayer.tv.player
 import android.content.Context
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -22,9 +23,12 @@ import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 
-/** How much video is kept ready. ExoPlayer accepts this only when it is created, so the choice is made here for every stream that opens. */
+/**
+ * How much video is kept ready. ExoPlayer accepts this only when it is created, so the choice is made here for every stream that opens.
+ * [capBytes] keeps a channel in 4K from filling the memory of a small TV: from there on the device stops again and again to clean it.
+ */
 @OptIn(UnstableApi::class)
-class BufferControl : LoadControl {
+class BufferControl(private val capBytes: Int = capFor(Runtime.getRuntime().maxMemory())) : LoadControl {
     private val allocator = DefaultAllocator(true, 64 * 1024)
     private val bySize = mapOf(
         "small" to control(minMs = 8_000, maxMs = 20_000, startMs = 800, restartMs = 1_500),
@@ -35,13 +39,19 @@ class BufferControl : LoadControl {
     /** Used from the next stream that opens. */
     @Volatile var size: String = "medium"
 
+    /** The stream that opens now is a broadcast. */
+    @Volatile var live: Boolean = false
+
+    private var stops = 0
+    private var isStopped = false
+
     // Only the thread of the player touches this one
     private var active: DefaultLoadControl = bySize.getValue("medium")
 
     private fun control(minMs: Int, maxMs: Int, startMs: Int, restartMs: Int) = DefaultLoadControl.Builder()
         .setAllocator(allocator)
         .setBufferDurationsMs(minMs, maxMs, startMs, restartMs)
-        .setBackBuffer(BACK_BUFFER_MS, false)
+        .setTargetBufferBytes(capBytes)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
@@ -51,6 +61,8 @@ class BufferControl : LoadControl {
             active.onReleased(playerId)
             active = wanted
         }
+        stops = 0
+        isStopped = false
         active.onPrepared(playerId)
     }
 
@@ -66,13 +78,37 @@ class BufferControl : LoadControl {
     override fun onStopped(playerId: PlayerId) = active.onStopped(playerId)
     override fun onReleased(playerId: PlayerId) = active.onReleased(playerId)
     override fun getAllocator(): Allocator = allocator
-    override fun getBackBufferDurationUs(playerId: PlayerId): Long = BACK_BUFFER_MS * 1_000L
+    override fun getBackBufferDurationUs(playerId: PlayerId): Long = 0L
     override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean = false
-    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean = active.shouldContinueLoading(parameters)
-    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean = active.shouldStartPlayback(parameters)
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean =
+        active.shouldContinueLoading(parameters) && !isFull(parameters)
 
-    private companion object {
-        const val BACK_BUFFER_MS = 5_000
+    /** A broadcast that stops again and again waits a little longer each time: one pause instead of many small ones. */
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
+        if (parameters.rebuffering && !isStopped) {
+            isStopped = true
+            stops++
+        }
+        val starts = isFull(parameters) || active.shouldStartPlayback(parameters) &&
+            (!live || !parameters.rebuffering || parameters.bufferedDurationUs >= wantedAfterStopUs(parameters.targetLiveOffsetUs))
+        if (starts) isStopped = false
+        return starts
+    }
+
+    private fun wantedAfterStopUs(behindLiveUs: Long): Long {
+        val wanted = AFTER_STOP_US[(stops - 1).coerceIn(AFTER_STOP_US.indices)]
+        return if (behindLiveUs == C.TIME_UNSET) wanted else minOf(wanted, behindLiveUs / 2)
+    }
+
+    private fun isFull(parameters: LoadControl.Parameters) =
+        parameters.bufferedDurationUs >= ALWAYS_US && allocator.totalBytesAllocated >= capBytes
+
+    internal companion object {
+        /** This much is kept however heavy the video is. */
+        private const val ALWAYS_US = 4_000_000L
+        private val AFTER_STOP_US = longArrayOf(0L, 5_000_000L, 8_000_000L)
+
+        fun capFor(memory: Long): Int = (memory / 4).coerceIn(24L * 1024 * 1024, 100L * 1024 * 1024).toInt()
     }
 }
 

@@ -669,6 +669,8 @@ fun FullscreenControlsOverlay(
                             fontSize = 12.sp,
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
+                        val shownCount = remember(activeServer.liveChannels, appState.hiddenChannels, appState.hiddenCategories) { appState.shownLiveChannels(activeServer).size }
+                        val shownCategories = remember(activeServer.liveCategories, appState.hiddenCategories) { appState.shownLiveCategories(activeServer) }
                         LazyColumn(
                             state = drawerCatListState,
                             modifier = Modifier.weight(1f),
@@ -686,7 +688,7 @@ fun FullscreenControlsOverlay(
                                     modifier = if (isSel) Modifier.fillMaxWidth().focusRequester(drawerCategoryFocus) else Modifier.fillMaxWidth()
                                 ) { focused ->
                                     TvMarqueeText(
-                                        text = "${Loc.t("All Categories", lang)} (${appState.shownLiveChannels(activeServer).size})",
+                                        text = "${Loc.t("All Categories", lang)} ($shownCount)",
                                         isFocused = focused,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
@@ -700,7 +702,7 @@ fun FullscreenControlsOverlay(
                                     drawerMode = FullscreenDrawerMode.CHANNELS
                                 }
                             }
-                            itemsIndexed(appState.shownLiveCategories(activeServer), key = { idx, c -> "${idx}_${c.id}" }) { _, cat ->
+                            itemsIndexed(shownCategories, key = { idx, c -> "${idx}_${c.id}" }) { _, cat ->
                                 val isSel = appState.selectedCategoryId == cat.id
                                 TvFocusCardStateful(
                                     onClick = {
@@ -758,88 +760,26 @@ fun FullscreenControlsOverlay(
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
 
-                    val focusChKey = (drawerChannels.firstOrNull { it.uniqueKey == playingChannel?.uniqueKey } ?: drawerChannels.firstOrNull())?.uniqueKey
+                    val playingKey = playingChannel?.uniqueKey
+                    val focusChKey = remember(drawerChannels, playingKey) { (drawerChannels.firstOrNull { it.uniqueKey == playingKey } ?: drawerChannels.firstOrNull())?.uniqueKey }
+                    val closeDrawer = remember { { drawerMode = FullscreenDrawerMode.NONE } }
                     LazyColumn(
                         state = drawerChanListState,
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         itemsIndexed(drawerChannels, key = { idx, ch -> "${idx}_${ch.uniqueKey}" }) { _, ch ->
-                            val isPlayingThis = playingChannel?.uniqueKey == ch.uniqueKey
-                            val epg = remember(ch.uniqueKey, appState.epgRevision) {
-                                vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
-                            }
-                            val nowCheck = System.currentTimeMillis()
-                            val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
-
-                            val mod = if (ch.uniqueKey == focusChKey) {
-                                Modifier.fillMaxWidth().focusRequester(drawerChannelFocus)
-                            } else Modifier.fillMaxWidth()
-
-                            TvFocusCardStateful(
-                                onClick = {
-                                    vm.playChannel(ch, goFullscreen = true)
-                                    drawerMode = FullscreenDrawerMode.NONE
-                                },
-                                onLongClick = { vm.openChannelContextMenu(ch) },
-                                selected = isPlayingThis,
-                                modifier = mod
-                            ) { focused ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (ch.logoUrl.isNotBlank()) {
-                                        AsyncImage(
-                                            model = ch.logoUrl,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(NavyDeep)
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            if (isPlayingThis) {
-                                                Text("▶", color = RoyalGold, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                                            }
-                                            TvMarqueeText(
-                                                text = ch.name,
-                                                isFocused = focused,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (ch.hasArchive) {
-                                                Text("↺", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                                            }
-                                        }
-                                        if (nowProg != null) {
-                                            Text(
-                                                text = "${timeFmt.format(Date(nowProg.startUtcMs))} · ${nowProg.title}",
-                                                color = TurqBright,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            LinearProgressIndicator(
-                                                progress = { nowProg.progressAt(nowCheck) },
-                                                color = RoyalGold,
-                                                trackColor = NavyDeep,
-                                                modifier = Modifier.fillMaxWidth().height(3.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            DrawerChannelRow(
+                                vm = vm,
+                                ch = ch,
+                                isPlayingThis = playingChannel?.uniqueKey == ch.uniqueKey,
+                                offsetMinutes = activeServer.profile.epgOffsetMinutes,
+                                revision = appState.epgRevision,
+                                minute = appState.clockMinute,
+                                timeFmt = timeFmt,
+                                focus = if (ch.uniqueKey == focusChKey) drawerChannelFocus else null,
+                                onChosen = closeDrawer
+                            )
                         }
                     }
                 }
@@ -850,9 +790,7 @@ fun FullscreenControlsOverlay(
         if (pState.isLive && showInfoBanner && drawerMode == FullscreenDrawerMode.NONE) {
             val ch: ChannelItem? = playingChannel
             val srvOffset = activeServer?.profile?.epgOffsetMinutes ?: 0
-            val epg = remember(ch?.uniqueKey, appState.epgRevision) {
-                ch?.let { vm.epgEngine.resolve(srvOffset, it) }
-            }
+            val epg = rememberGuide(vm, srvOffset, ch, appState.epgRevision)
             val checkMs = System.currentTimeMillis()
             val curProg = epg?.programs?.firstOrNull { it.isLiveAt(checkMs) }
             val nextProg = epg?.programs?.firstOrNull { it.startUtcMs > checkMs }
@@ -1191,4 +1129,85 @@ fun formatDurationMs(ms: Long): String {
     val m = (totalSec % 3600L) / 60L
     val s = totalSec % 60L
     return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
+/** One channel in the list over the picture. It gets only what it shows: the picture plays behind it, and nothing is drawn for no reason. */
+@Composable
+private fun DrawerChannelRow(
+    vm: AppViewModel,
+    ch: ChannelItem,
+    isPlayingThis: Boolean,
+    offsetMinutes: Int,
+    revision: Int,
+    minute: Long,
+    timeFmt: SimpleDateFormat,
+    focus: FocusRequester?,
+    onChosen: () -> Unit
+) {
+    val nowCheck = remember(minute) { System.currentTimeMillis() }
+    val nowProg = rememberProgramNow(vm, offsetMinutes, ch, revision, minute)
+    TvFocusCardStateful(
+        onClick = {
+            vm.playChannel(ch, goFullscreen = true)
+            onChosen()
+        },
+        onLongClick = { vm.openChannelContextMenu(ch) },
+        selected = isPlayingThis,
+        modifier = if (focus != null) Modifier.fillMaxWidth().focusRequester(focus) else Modifier.fillMaxWidth()
+    ) { focused ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (ch.logoUrl.isNotBlank()) {
+                AsyncImage(
+                    model = ch.logoUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(NavyDeep)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (isPlayingThis) {
+                        Text("▶", color = RoyalGold, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                    }
+                    TvMarqueeText(
+                        text = ch.name,
+                        isFocused = focused,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (ch.hasArchive) {
+                        Text("↺", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+                if (nowProg != null) {
+                    Text(
+                        text = "${timeFmt.format(Date(nowProg.startUtcMs))} · ${nowProg.title}",
+                        color = TurqBright,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    LinearProgressIndicator(
+                        progress = { nowProg.progressAt(nowCheck) },
+                        color = RoyalGold,
+                        trackColor = NavyDeep,
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
+            }
+        }
+    }
 }

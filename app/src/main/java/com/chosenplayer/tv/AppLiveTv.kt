@@ -58,8 +58,12 @@ fun AppViewModel.onCategoryFocused(catId: String) {
 internal const val FAVORITES_CATEGORY = "favorites:"
 
 /** What the list of all the channels shows: without the hidden channels and without those of hidden categories. */
-internal fun AppUiState.shownLiveChannels(server: RuntimeServerState): List<ChannelItem> = server.liveChannels.filter { ch ->
-    ch.uniqueKey !in hiddenChannels && "${ch.serverId}|${ch.categoryId}" !in hiddenCategories
+internal fun AppUiState.shownLiveChannels(server: RuntimeServerState): List<ChannelItem> = when {
+    hiddenCategories.isNotEmpty() -> server.liveChannels.filter { ch ->
+        ch.uniqueKey !in hiddenChannels && "${ch.serverId}|${ch.categoryId}" !in hiddenCategories
+    }
+    hiddenChannels.isNotEmpty() -> server.liveChannels.filter { it.uniqueKey !in hiddenChannels }
+    else -> server.liveChannels
 }
 
 internal fun AppUiState.shownLiveCategories(server: RuntimeServerState): List<CategoryInfo> =
@@ -80,7 +84,7 @@ fun AppViewModel.selectCategory(catId: String) {
     val cur = storage.loadSettings()
     val cats = cur.lastCategoryByServer.toMutableMap()
     cats[srvId] = catId
-    storage.saveSettings(cur.copy(lastCategoryByServer = cats))
+    storage.saveSettingsSoon(cur.copy(lastCategoryByServer = cats))
 
     // On-demand fallback: if selected category currently has 0 channels in memory, fetch directly from server!
     if (catId != "*" && catId != FAVORITES_CATEGORY && !catId.startsWith("custom:")) {
@@ -225,9 +229,8 @@ fun AppViewModel.getFavoriteChannels(): List<ChannelItem> {
     if (favs.isEmpty()) return emptyList()
     return _ui.value.servers
         .filter { it.connected }
-        .flatMap { it.liveChannels + it.radioChannels }
+        .flatMap { srv -> srv.liveChannels.filter { it.uniqueKey in favs } + srv.radioChannels.filter { it.uniqueKey in favs } }
         .distinctBy { it.uniqueKey }
-        .filter { it.uniqueKey in favs }
 }
 
 fun AppViewModel.toggleFavorite(channel: ChannelItem) {
@@ -240,22 +243,28 @@ fun AppViewModel.toggleFavorite(channel: ChannelItem) {
 fun AppViewModel.onChannelFocused(channel: ChannelItem) {
     if (_ui.value.selectedChannel?.uniqueKey == channel.uniqueKey) return
     _ui.value = _ui.value.copy(selectedChannel = channel)
-    val srv = _ui.value.servers.firstOrNull { it.profile.id == channel.serverId }
-    val offset = srv?.profile?.epgOffsetMinutes ?: 0
-    val res = epgEngine.resolve(offset, channel)
-    val now = System.currentTimeMillis()
-    if (res.programs.none { it.isLiveAt(now) }) {
-        val prov = providers[channel.serverId] ?: return
-        focusEpgJob?.cancel()
-        focusEpgJob = viewModelScope.launch {
-            delay(280)
-            val shortProgs = runCatching { prov.fetchChannelShortEpg(channel) }.getOrDefault(emptyList())
-            if (shortProgs.isNotEmpty()) {
-                epgEngine.setProviderPrograms(channel.serverId, channel.id, shortProgs)
-                _ui.value = _ui.value.copy(epgRevision = _ui.value.epgRevision + 1)
-            }
+    val prov = providers[channel.serverId] ?: return
+    focusEpgJob?.cancel()
+    focusEpgJob = viewModelScope.launch {
+        // Passing over many channels asks about none of them
+        delay(280)
+        if (programNow(channel) != null) return@launch
+        val shortProgs = runCatching { prov.fetchChannelShortEpg(channel) }.getOrDefault(emptyList())
+        if (shortProgs.isNotEmpty()) {
+            epgEngine.setProviderPrograms(channel.serverId, channel.id, shortProgs)
+            _ui.value = _ui.value.copy(epgRevision = _ui.value.epgRevision + 1)
         }
     }
+}
+
+internal fun AppViewModel.guideOffset(channel: ChannelItem): Int =
+    _ui.value.servers.firstOrNull { it.profile.id == channel.serverId }?.profile?.epgOffsetMinutes ?: 0
+
+/** What is on now. Looked for beside the screen, because that takes long on a weak device. */
+internal suspend fun AppViewModel.programNow(channel: ChannelItem): EpgProgram? {
+    val guide = epgEngine.find(guideOffset(channel), channel)
+    val now = System.currentTimeMillis()
+    return guide.programs.firstOrNull { it.isLiveAt(now) }
 }
 
 fun AppViewModel.selectChannel(channel: ChannelItem) {
@@ -302,15 +311,12 @@ fun AppViewModel.playChannel(channel: ChannelItem, goFullscreen: Boolean = true)
         lastCategoryByServer = catMap,
         recentChannelKeys = nextRecent
     )
-    storage.saveSettings(updatedSettings)
+    storage.saveSettingsSoon(updatedSettings)
     _ui.value = _ui.value.copy(appSettings = updatedSettings)
 
-    val srv = _ui.value.servers.firstOrNull { it.profile.id == channel.serverId }
-    val res = epgEngine.resolve(srv?.profile?.epgOffsetMinutes ?: 0, channel)
-    val nowProg = res.programs.firstOrNull {
-        it.isLiveAt(System.currentTimeMillis())
-    }
-
+    // The picture does not wait for the guide
+    val now = System.currentTimeMillis()
+    val nowProg = epgEngine.known(guideOffset(channel), channel)?.programs?.firstOrNull { it.isLiveAt(now) }
     startPlaying(NowPlaying.Live(channel, subtitle = nowProg?.title ?: channel.categoryName))
 }
 

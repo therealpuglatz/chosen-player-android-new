@@ -9,12 +9,18 @@ import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsExtractorFactory
 import androidx.media3.extractor.DefaultExtractorInput
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.DiscardingTrackOutput
+import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import com.chosenplayer.tv.player.BroadcastParts
+import com.chosenplayer.tv.player.BroadcastStreams
 import com.chosenplayer.tv.player.TransportProbe
 import org.junit.Assert.*
 import org.junit.Test
@@ -23,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 
 /**
  * Parts of 4 seconds with video (25 pictures a second, a full one every 2 seconds) and sound, as TV channels send them.
@@ -135,6 +142,36 @@ class PicturesOfPartsTest {
         val part = PictureParts(idr = true, marks = true).part(1)
         assertEquals(keysOf(DefaultHlsExtractorFactory(), part), keysOf(app(), part))
         assertEquals(2, keysOf(app(), part).count { it })
+    }
+
+    /** A channel that comes in one piece and has no end. */
+    private fun samplesOf(readers: ExtractorsFactory, bytes: ByteArray): Int {
+        var samples = 0
+        val video = object : TrackOutput by DiscardingTrackOutput() {
+            override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) { samples++ }
+        }
+        val stream = ByteArrayInputStream(bytes)
+        val input = DefaultExtractorInput(DataReader { b, offset, length -> stream.read(b, offset, length) }, 0, C.LENGTH_UNSET.toLong())
+        val reader = readers.createExtractors().first { r -> (try { r.sniff(input) } catch (_: EOFException) { false }).also { input.resetPeekPosition() } }
+        reader.init(object : ExtractorOutput {
+            override fun track(id: Int, type: Int): TrackOutput = if (type == C.TRACK_TYPE_VIDEO) video else DiscardingTrackOutput()
+            override fun endTracks() = Unit
+            override fun seekMap(seekMap: SeekMap) = Unit
+        })
+        while (reader.read(input, PositionHolder()) != Extractor.RESULT_END_OF_INPUT) Unit
+        return samples
+    }
+
+    @Test fun picturesOfAChannelInOnePieceAreNotCut() {
+        fun channel(marks: Boolean) = PictureParts(idr = true, marks = marks).run { part(0) + part(1) + part(2) }
+        val before = DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS)
+        // This is the fault: more samples than pictures
+        val cut = samplesOf(before, channel(marks = true)); assertTrue("$cut", cut > 310)
+        val whole = samplesOf(BroadcastStreams(), channel(marks = true)); assertTrue("$whole", whole in 298..300)
+        val unmarked = samplesOf(BroadcastStreams(), channel(marks = false)); assertTrue("$unmarked", unmarked in 298..300)
+        // Joined in the middle of a packet
+        val joined = samplesOf(BroadcastStreams(), channel(marks = true).let { it.copyOfRange(188 * 20 + 57, it.size) }); assertTrue("$joined", joined in 280..300)
+        assertEquals("the second try reads as it always was", cut, samplesOf(BroadcastStreams().apply { withoutMarks = true }, channel(marks = true)))
     }
 
     @Test fun theReportTellsWhichPicturesCame() {

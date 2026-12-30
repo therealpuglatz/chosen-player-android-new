@@ -32,8 +32,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
-import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.chosenplayer.tv.model.AppSettings
 import com.chosenplayer.tv.telegram.TelegramError
@@ -433,12 +431,7 @@ class ChosenExoPlayer(private val context: Context) {
 
     private val dataSourceFactory = DataSource.Factory { AnySource() }
 
-    private val extractorsFactory = DefaultExtractorsFactory()
-        .setConstantBitrateSeekingEnabled(true)
-        .setTsExtractorFlags(
-            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-        )
+    private val broadcasts = BroadcastStreams()
 
     private val renderersFactory = TunedRenderersFactory(context)
     private val bufferControl = BufferControl()
@@ -455,7 +448,7 @@ class ChosenExoPlayer(private val context: Context) {
     private val subtitleReaders = SubtitleReaders(renderersFactory.subtitleTiming)
 
     private val mediaSourceFactory = StreamSources(
-        DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+        DefaultMediaSourceFactory(dataSourceFactory, broadcasts)
             .setSubtitleParserFactory(subtitleReaders)
             .setLoadErrorHandlingPolicy(loadErrors),
         dataSourceFactory, subtitleReaders, loadErrors
@@ -474,6 +467,8 @@ class ChosenExoPlayer(private val context: Context) {
         .setAudioAttributes(audioAttrs, true)
         .setHandleAudioBecomingNoisy(true)
         .setLoadControl(bufferControl)
+        // Otherwise some devices let the Wi-Fi rest between the parts of the stream
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 
     private val _state = MutableStateFlow(PlayerUiState())
@@ -1073,6 +1068,8 @@ class ChosenExoPlayer(private val context: Context) {
         renderersFactory.subtitleTiming.lines = null
         useNativeHttp = profile.useNative
         mediaSourceFactory.parts.strict = retryStage == 1
+        broadcasts.withoutMarks = retryStage == 1
+        bufferControl.live = _state.value.isLive
         answerType = ""
         playlistType = null
         val cleanHeaders = HashMap<String, String>()
@@ -1093,18 +1090,8 @@ class ChosenExoPlayer(private val context: Context) {
 
         val externalSubtitleFile = currentSubtitleFile
         val itemBuilder = MediaItem.Builder().setUri(Uri.parse(profile.url))
-        if (openAs != null) {
-            // Its own list says how far from the present it can be played
-            itemBuilder.setMimeType(openAs)
-        } else if (_state.value.isLive) {
-            itemBuilder.setLiveConfiguration(
-                MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(3_500L)
-                    .setMinOffsetMs(1_500L)
-                    .setMaxOffsetMs(10_000L)
-                    .build()
-            )
-        }
+        // How far behind the present a list is played is said by the list itself. Closer than that the next part is often not there yet
+        openAs?.let { itemBuilder.setMimeType(it) }
         if (externalSubtitleFile != null && externalSubtitleFile.exists()) {
             val mime = if (externalSubtitleFile.name.endsWith(".vtt", true)) {
                 MimeTypes.TEXT_VTT

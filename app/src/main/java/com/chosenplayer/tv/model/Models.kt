@@ -71,7 +71,8 @@ data class ChannelItem(
     val archiveHours: Int = 0,
     val streamHeaders: Map<String, String> = emptyMap()
 ) {
-    val uniqueKey: String get() = "$serverId|$id"
+    // Kept and not made each time: lists ask every channel for it again and again
+    val uniqueKey: String = "$serverId|$id"
 }
 
 data class VodItem(
@@ -90,7 +91,7 @@ data class VodItem(
     val containerExtension: String = "mp4",
     val isSeries: Boolean = false
 ) {
-    val uniqueKey: String get() = "$serverId|vod|$id"
+    val uniqueKey: String = "$serverId|vod|$id"
 }
 
 data class SeriesItem(
@@ -106,7 +107,7 @@ data class SeriesItem(
     val description: String = "",
     val cmd: String = ""
 ) {
-    val uniqueKey: String get() = "$serverId|series|$id"
+    val uniqueKey: String = "$serverId|series|$id"
 }
 
 data class SeasonItem(

@@ -23,6 +23,8 @@ import com.chosenplayer.tv.*
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.model.AccountInfo
 import com.chosenplayer.tv.model.ChannelItem
+import com.chosenplayer.tv.model.EpgProgram
+import com.chosenplayer.tv.model.EpgResolution
 import com.chosenplayer.tv.player.ChosenExoPlayer
 import com.chosenplayer.tv.player.PlayerUiState
 import com.chosenplayer.tv.ui.components.TvActionButton
@@ -94,6 +96,28 @@ internal fun ChannelLogo(url: String, size: Dp, sign: ImageVector = Icons.Defaul
     }
 }
 
+/**
+ * The guide of a channel. The list is shown at once and the guide joins it: looking for it while a list is scrolled
+ * would stop the list. Until a newer guide is found the one from before is shown.
+ */
+@Composable
+internal fun rememberGuide(vm: AppViewModel, offsetMinutes: Int, channel: ChannelItem?, revision: Int): EpgResolution? {
+    val known = remember(channel?.uniqueKey, offsetMinutes, revision) { channel?.let { vm.epgEngine.known(offsetMinutes, it) } }
+    var found by remember(channel?.uniqueKey, offsetMinutes) { mutableStateOf(known) }
+    LaunchedEffect(channel?.uniqueKey, offsetMinutes, revision) { found = channel?.let { vm.epgEngine.find(offsetMinutes, it) } }
+    return known ?: found
+}
+
+/** What of the guide is on now. Asked again every minute. */
+@Composable
+internal fun rememberProgramNow(vm: AppViewModel, offsetMinutes: Int, channel: ChannelItem?, revision: Int, minute: Long): EpgProgram? {
+    val guide = rememberGuide(vm, offsetMinutes, channel, revision)
+    return remember(guide, minute) {
+        val now = System.currentTimeMillis()
+        guide?.programs?.firstOrNull { it.isLiveAt(now) }
+    }
+}
+
 /** A channel with its logo and with what is on now. */
 @Composable
 internal fun ChannelCard(
@@ -105,9 +129,8 @@ internal fun ChannelCard(
     onClick: () -> Unit
 ) {
     val offset = state.servers.firstOrNull { it.profile.id == channel.serverId }?.profile?.epgOffsetMinutes ?: 0
-    val guide = remember(channel.uniqueKey, offset, state.epgRevision) { if (channel.isRadio) null else vm.epgEngine.resolve(offset, channel) }
     val nowMs = System.currentTimeMillis()
-    val program = guide?.programs?.firstOrNull { it.isLiveAt(nowMs) }
+    val program = rememberProgramNow(vm, offset, channel.takeIf { !it.isRadio }, state.epgRevision, state.clockMinute)
     TvFocusCardStateful(onClick = onClick, onLongClick = onLongClick, modifier = modifier) { focused ->
         Row(
             modifier = Modifier.fillMaxWidth().padding(10.dp),

@@ -20,15 +20,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ==================== EPG & APK UPDATES ====================
 
 fun AppViewModel.syncEpg(force: Boolean) {
     if (!force && epgSyncJob?.isActive == true) return
     epgSyncJob = viewModelScope.launch {
+        val servers = _ui.value.servers.filter { it.connected }
+        epgEngine.countries = withContext(Dispatchers.Default) {
+            servers.flatMapTo(HashSet()) { srv -> srv.liveChannels.map { it.countryHint } }.apply { remove("") }
+        }
+        // The engine itself says when there is something new to show
         epgEngine.syncEnabledSources(force) { done, total ->
-            _ui.value = _ui.value.copy(epgStatus = "${guideStatus()} · ${tr("Updating")} $done/$total", epgRevision = _ui.value.epgRevision + 1)
-            retriggerLiveEpgSearchIfActive()
+            _ui.value = _ui.value.copy(epgStatus = "${guideStatus()} · ${tr("Updating")} $done/$total")
         }
     }
 }
@@ -107,7 +112,7 @@ internal fun hideInReport(servers: List<ServerProfile>) {
 fun AppViewModel.openFaultReport() {
     closeFaultReport()
     viewModelScope.launch {
-        val text = kotlinx.coroutines.withContext(Dispatchers.Default) {
+        val text = withContext(Dispatchers.Default) {
             hideInReport(_ui.value.servers.map { it.profile })
             faultReportText(getApplication(), _ui.value.appSettings, _ui.value.servers)
         }

@@ -38,8 +38,8 @@ android {
         minSdk = 24
         targetSdk = 35
         // Raise both numbers for every published version
-        versionCode = 342
-        versionName = "2.34"
+        versionCode = 343
+        versionName = "2.35"
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$updateRepository\"")
         buildConfigField("int", "TELEGRAM_API_ID", "$telegramApiId")
         buildConfigField("String", "TELEGRAM_API_HASH", "\"$telegramApiHash\"")
@@ -66,7 +66,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Makes the code smaller and faster. What it must not touch is listed in proguard-rules.pro
+            isMinifyEnabled = true
+            isShrinkResources = true
             // Without the key the APK stays unsigned. A debug key differs on every machine and would block updates.
             signingConfig = signingConfigs.findByName("release")
             proguardFiles(
@@ -132,6 +134,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
+    // Lets the device prepare the code in baseline-prof.txt also when the app was not installed from a store
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.compose.ui:ui")

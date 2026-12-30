@@ -205,7 +205,7 @@ internal fun LiveTvWorkspace(
         ) {
             // Left Categories Column — Instant preview on focus + Wrap-Around D-Pad scrolling (top <-> bottom)
             if (!isCompact) {
-                val visibleLiveCats = activeServer.liveCategories.filter { "${activeServer.profile.id}|${it.id}" !in state.hiddenCategories }
+                val visibleLiveCats = remember(activeServer.liveCategories, state.hiddenCategories) { state.shownLiveCategories(activeServer) }
                 val totalCatRows = 3 + state.customGroups.size + visibleLiveCats.size
                 val shownCount = remember(activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories) { state.shownLiveChannels(activeServer).size }
                 val lastCatLazyIdx = (totalCatRows - 1).coerceAtLeast(0)
@@ -269,20 +269,7 @@ internal fun LiveTvWorkspace(
                         )
                     }
                     item(key = "cat_all") {
-                        TvFocusCardStateful(
-                            onClick = { vm.selectCategory("*") },
-                            onFocused = { vm.onCategoryFocused("*") },
-                            selected = state.selectedCategoryId == "*" && state.liveSearchQuery.isBlank(),
-                            modifier = Modifier.fillMaxWidth().focusSpot("cat_*")
-                        ) { focused ->
-                            TvMarqueeText(
-                                text = "${Loc.t("All Categories", lang)} ($shownCount)",
-                                isFocused = focused,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
-                            )
-                        }
+                        CategoryRow(vm, "*", "${Loc.t("All Categories", lang)} ($shownCount)", isShown = state.selectedCategoryId == "*" && state.liveSearchQuery.isBlank(), tight = false, edge = Modifier, bold = true)
                     }
                     item(key = "cat_fav") {
                         val isLastCat = state.customGroups.isEmpty() && visibleLiveCats.isEmpty()
@@ -291,37 +278,11 @@ internal fun LiveTvWorkspace(
                     itemsIndexed(state.customGroups, key = { idx, g -> "cg_${idx}_${g.id}" }) { idx, grp ->
                         val cid = "custom:${grp.id}"
                         val isLastCat = visibleLiveCats.isEmpty() && idx == state.customGroups.lastIndex
-                        TvFocusCardStateful(
-                            onClick = { vm.selectCategory(cid) },
-                            onFocused = { vm.onCategoryFocused(cid) },
-                            selected = state.selectedCategoryId == cid && state.liveSearchQuery.isBlank(),
-                            modifier = Modifier.fillMaxWidth().focusSpot("cat_$cid").then(if (isLastCat) wrapCatDownMod() else Modifier)
-                        ) { focused ->
-                            TvMarqueeText(
-                                text = "★ ${grp.name} (${grp.channelKeys.size})",
-                                isFocused = focused,
-                                color = RoyalGoldLight,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
-                            )
-                        }
+                        CategoryRow(vm, cid, "★ ${grp.name} (${grp.channelKeys.size})", isShown = state.selectedCategoryId == cid && state.liveSearchQuery.isBlank(), tight = false, edge = if (isLastCat) wrapCatDownMod() else Modifier, bold = true, gold = true)
                     }
                     itemsIndexed(visibleLiveCats, key = { idx, c -> "${idx}_${c.id}" }) { idx, cat ->
                         val isLastCat = idx == visibleLiveCats.lastIndex
-                        TvFocusCardStateful(
-                            onClick = { vm.selectCategory(cat.id) },
-                            onFocused = { vm.onCategoryFocused(cat.id) },
-                            selected = state.selectedCategoryId == cat.id && state.liveSearchQuery.isBlank(),
-                            modifier = Modifier.fillMaxWidth().focusSpot("cat_${cat.id}").then(if (isLastCat) wrapCatDownMod() else Modifier)
-                        ) { focused ->
-                            TvMarqueeText(
-                                text = cat.name,
-                                isFocused = focused,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
-                            )
-                        }
+                        CategoryRow(vm, cat.id, cat.name, isShown = state.selectedCategoryId == cat.id && state.liveSearchQuery.isBlank(), tight = false, edge = if (isLastCat) wrapCatDownMod() else Modifier)
                     }
                 }
             }
@@ -375,7 +336,8 @@ internal fun LiveTvWorkspace(
                         }
                     }
                 } else {
-                    val targetFocusKey = (channels.firstOrNull { it.uniqueKey == state.selectedChannel?.uniqueKey } ?: channels.first()).uniqueKey
+                    val selectedKey = state.selectedChannel?.uniqueKey
+                    val targetFocusKey = remember(channels, selectedKey) { (channels.firstOrNull { it.uniqueKey == selectedKey } ?: channels.first()).uniqueKey }
                     val chScope = rememberCoroutineScope()
                     val firstChFocus = remember { FocusRequester() }
                     val lastChFocus = remember { FocusRequester() }
@@ -400,20 +362,9 @@ internal fun LiveTvWorkspace(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         itemsIndexed(channels, key = { idx, ch -> "${idx}_${ch.uniqueKey}" }) { idx, ch ->
-                            val isSelected = state.selectedChannel?.uniqueKey == ch.uniqueKey
-                            val isPreviewing = state.previewingChannelKey == ch.uniqueKey
-                            val isFav = ch.uniqueKey in state.favorites
-                            val isRec = recState.isRecording && recState.channelKey == ch.uniqueKey
-                            val epg = remember(ch.uniqueKey, state.epgRevision) {
-                                vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
-                            }
-                            val nowCheck = System.currentTimeMillis()
-                            val nowProg = epg.programs.firstOrNull { it.isLiveAt(nowCheck) }
-
-                            var cardModifier: Modifier = Modifier.fillMaxWidth()
-                                .focusSpot("ch_${ch.uniqueKey}", start = ch.uniqueKey == targetFocusKey)
+                            var edge: Modifier = Modifier
                             if (idx == 0) {
-                                cardModifier = cardModifier
+                                edge = edge
                                     .focusRequester(firstChFocus)
                                     .onPreviewKeyEvent { ev ->
                                         if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP && channels.size > 1) {
@@ -425,7 +376,7 @@ internal fun LiveTvWorkspace(
                                     }
                             }
                             if (idx == channels.lastIndex) {
-                                cardModifier = cardModifier
+                                edge = edge
                                     .focusRequester(lastChFocus)
                                     .onPreviewKeyEvent { ev ->
                                         if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && channels.size > 1) {
@@ -437,107 +388,24 @@ internal fun LiveTvWorkspace(
                                     }
                             }
 
-                            TvFocusCardStateful(
-                                onClick = { vm.onChannelClickedInLiveList(ch, isCompact) },
-                                onLongClick = { vm.openChannelContextMenu(ch) },
-                                onFocused = { vm.onChannelFocused(ch) },
-                                selected = isPreviewing || isSelected,
-                                modifier = cardModifier
-                            ) { focused ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    if (ch.logoUrl.isNotBlank()) {
-                                        AsyncImage(
-                                            model = ch.logoUrl,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(NavyDeep)
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            if (isPreviewing) {
-                                                Text("▶", color = RoyalGold, fontSize = 13.sp, fontWeight = FontWeight.Black)
-                                            }
-                                            TvMarqueeText(
-                                                text = ch.name,
-                                                isFocused = focused,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (isRec) {
-                                                Text("● REC", color = DangerRed, fontSize = 12.sp, fontWeight = FontWeight.Black)
-                                            }
-                                            if (ch.hasArchive) {
-                                                Text("↺", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                                            }
-                                            if (isFav) {
-                                                Text("★", color = RoyalGold, fontSize = 13.sp)
-                                            }
-                                        }
-                                        val searchEpgHit = if (state.liveSearchQuery.isNotBlank()) state.liveSearchEpgHits[ch.uniqueKey] else null
-                                        if (searchEpgHit != null) {
-                                            val isHitLive = searchEpgHit.isLiveAt(nowCheck)
-                                            val isHitFuture = searchEpgHit.startUtcMs > nowCheck
-                                            val badgePrefix = when {
-                                                isHitLive -> "● LIVE ${timeFmt.format(Date(searchEpgHit.startUtcMs))}"
-                                                isHitFuture -> "🕒 ${dateTimeFmt.format(Date(searchEpgHit.startUtcMs))}"
-                                                else -> "↺ ${Loc.t("Aired", lang)} ${dateTimeFmt.format(Date(searchEpgHit.startUtcMs))}"
-                                            }
-                                            Text(
-                                                text = "$badgePrefix · ${searchEpgHit.title}",
-                                                color = if (isHitLive) RoyalGoldLight else TurqBright,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (isHitLive) {
-                                                LinearProgressIndicator(
-                                                    progress = { searchEpgHit.progressAt(nowCheck) },
-                                                    color = RoyalGold,
-                                                    trackColor = NavyDeep,
-                                                    modifier = Modifier.fillMaxWidth().height(3.dp)
-                                                )
-                                            }
-                                        } else if (nowProg != null) {
-                                            Text(
-                                                text = "${timeFmt.format(Date(nowProg.startUtcMs))} · ${nowProg.title}",
-                                                color = TurqBright,
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            LinearProgressIndicator(
-                                                progress = { nowProg.progressAt(nowCheck) },
-                                                color = RoyalGold,
-                                                trackColor = NavyDeep,
-                                                modifier = Modifier.fillMaxWidth().height(3.dp)
-                                            )
-                                        } else {
-                                            Text(
-                                                text = ch.categoryName.ifBlank { Loc.t("No guide data", lang) },
-                                                color = TextMuted,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            LiveChannelRow(
+                                vm = vm,
+                                ch = ch,
+                                isCompact = isCompact,
+                                isStart = ch.uniqueKey == targetFocusKey,
+                                isSelected = state.selectedChannel?.uniqueKey == ch.uniqueKey,
+                                isPreviewing = state.previewingChannelKey == ch.uniqueKey,
+                                isFav = ch.uniqueKey in state.favorites,
+                                isRec = recState.isRecording && recState.channelKey == ch.uniqueKey,
+                                searchEpgHit = if (state.liveSearchQuery.isNotBlank()) state.liveSearchEpgHits[ch.uniqueKey] else null,
+                                offsetMinutes = activeServer.profile.epgOffsetMinutes,
+                                revision = state.epgRevision,
+                                minute = state.clockMinute,
+                                lang = lang,
+                                timeFmt = timeFmt,
+                                dateTimeFmt = dateTimeFmt,
+                                edge = edge
+                            )
                         }
                     }
                 }
@@ -546,9 +414,7 @@ internal fun LiveTvWorkspace(
             // Right Pane: Mini-Preview Slot + D-Pad Focusable & Scrollable Bottom-Right EPG Box
             if (!isCompact) {
                 val sel = state.selectedChannel ?: channels.firstOrNull()
-                val selEpg = remember(sel?.uniqueKey, state.epgRevision) {
-                    sel?.let { vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, it) }
-                }
+                val selEpg = rememberGuide(vm, activeServer.profile.epgOffsetMinutes, sel, state.epgRevision)
                 val checkMs = System.currentTimeMillis()
                 val curProg = selEpg?.programs?.firstOrNull { it.isLiveAt(checkMs) }
                 val upcomingProgs = selEpg?.programs?.filter { it.startUtcMs > checkMs }?.take(3) ?: emptyList()
@@ -768,12 +634,9 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val screenFocus = LocalScreenFocus.current
     val actionsFocus = remember { FocusRequester() }
-    val hebrew = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     val sel = state.selectedChannel ?: channels.firstOrNull()
-    val selEpg = remember(sel?.uniqueKey, state.epgRevision) {
-        sel?.let { vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, it) }
-    }
+    val selEpg = rememberGuide(vm, activeServer.profile.epgOffsetMinutes, sel, state.epgRevision)
     val checkMs = System.currentTimeMillis()
     val curProg = selEpg?.programs?.firstOrNull { it.isLiveAt(checkMs) }
     val nextProg = selEpg?.programs?.firstOrNull { it.startUtcMs > checkMs }
@@ -784,7 +647,6 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
         ((nowMs / halfHour) * halfHour) + state.inlineEpgOffsetHours * 3_600_000L
     }
     val windowDurationMs = 270L * 60_000L // 4.5 hours (9 x 30-min slots)
-    val windowEndMs = windowStartMs + windowDurationMs
 
     // Above: the small picture and what is on
     Row(
@@ -940,7 +802,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
             .fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        val visibleLiveCats = activeServer.liveCategories.filter { "${activeServer.profile.id}|${it.id}" !in state.hiddenCategories }
+        val visibleLiveCats = remember(activeServer.liveCategories, state.hiddenCategories) { state.shownLiveCategories(activeServer) }
         val totalWideCatRows = 2 + state.customGroups.size + visibleLiveCats.size
         val shownCount = remember(activeServer.liveChannels, state.hiddenChannels, state.hiddenCategories) { state.shownLiveChannels(activeServer).size }
         val lastWideCatLazyIdx = (totalWideCatRows - 1).coerceAtLeast(0)
@@ -1000,20 +862,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             item(key = "wcat_all") {
-                TvFocusCardStateful(
-                    onClick = { vm.selectCategory("*") },
-                    onFocused = { vm.onCategoryFocused("*") },
-                    selected = state.selectedCategoryId == "*" && state.liveSearchQuery.isBlank(),
-                    modifier = Modifier.fillMaxWidth().focusSpot("cat_*").then(wrapWCatUpMod())
-                ) { focused ->
-                    TvMarqueeText(
-                        text = "${Loc.t("All Categories", lang)} ($shownCount)",
-                        isFocused = focused,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                    )
-                }
+                CategoryRow(vm, "*", "${Loc.t("All Categories", lang)} ($shownCount)", isShown = state.selectedCategoryId == "*" && state.liveSearchQuery.isBlank(), tight = true, edge = wrapWCatUpMod(), bold = true)
             }
             item(key = "wcat_fav") {
                 val isLast = state.customGroups.isEmpty() && visibleLiveCats.isEmpty()
@@ -1022,37 +871,11 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
             itemsIndexed(state.customGroups, key = { idx, g -> "wcg_${idx}_${g.id}" }) { idx, grp ->
                 val cid = "custom:${grp.id}"
                 val isLast = visibleLiveCats.isEmpty() && idx == state.customGroups.lastIndex
-                TvFocusCardStateful(
-                    onClick = { vm.selectCategory(cid) },
-                    onFocused = { vm.onCategoryFocused(cid) },
-                    selected = state.selectedCategoryId == cid && state.liveSearchQuery.isBlank(),
-                    modifier = Modifier.fillMaxWidth().focusSpot("cat_$cid").then(if (isLast) wrapWCatDownMod() else Modifier)
-                ) { focused ->
-                    TvMarqueeText(
-                        text = "★ ${grp.name}",
-                        isFocused = focused,
-                        color = RoyalGoldLight,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                    )
-                }
+                CategoryRow(vm, cid, "★ ${grp.name}", isShown = state.selectedCategoryId == cid && state.liveSearchQuery.isBlank(), tight = true, edge = if (isLast) wrapWCatDownMod() else Modifier, bold = true, gold = true)
             }
             itemsIndexed(visibleLiveCats, key = { idx, c -> "wcat_${idx}_${c.id}" }) { idx, cat ->
                 val isLast = idx == visibleLiveCats.lastIndex
-                TvFocusCardStateful(
-                    onClick = { vm.selectCategory(cat.id) },
-                    onFocused = { vm.onCategoryFocused(cat.id) },
-                    selected = state.selectedCategoryId == cat.id && state.liveSearchQuery.isBlank(),
-                    modifier = Modifier.fillMaxWidth().focusSpot("cat_${cat.id}").then(if (isLast) wrapWCatDownMod() else Modifier)
-                ) { focused ->
-                    TvMarqueeText(
-                        text = cat.name,
-                        isFocused = focused,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                    )
-                }
+                CategoryRow(vm, cat.id, cat.name, isShown = state.selectedCategoryId == cat.id && state.liveSearchQuery.isBlank(), tight = true, edge = if (isLast) wrapWCatDownMod() else Modifier)
             }
         }
 
@@ -1103,7 +926,8 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                     }
                 }
             } else {
-                val targetFocusKey = (channels.firstOrNull { it.uniqueKey == state.selectedChannel?.uniqueKey } ?: channels.first()).uniqueKey
+                val selectedKey = state.selectedChannel?.uniqueKey
+                val targetFocusKey = remember(channels, selectedKey) { (channels.firstOrNull { it.uniqueKey == selectedKey } ?: channels.first()).uniqueKey }
                 val wChScope = rememberCoroutineScope()
                 val firstWChFocus = remember { FocusRequester() }
                 val lastWChFocus = remember { FocusRequester() }
@@ -1128,23 +952,9 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     itemsIndexed(channels, key = { idx, ch -> "wch_${idx}_${ch.uniqueKey}" }) { idx, ch ->
-                        val isPreviewing = state.previewingChannelKey == ch.uniqueKey
-                        val isSelected = state.selectedChannel?.uniqueKey == ch.uniqueKey
-                        val epg = remember(ch.uniqueKey, state.epgRevision) {
-                            vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch)
-                        }
-                        val rowProgs = remember(epg, windowStartMs) {
-                            epg.programs.filter { p ->
-                                p.endUtcMs > windowStartMs && p.startUtcMs < windowEndMs
-                            }.take(8)
-                        }
-
-                        // The arrow away from the categories leads to the buttons above
-                        var cardMod: Modifier = Modifier.fillMaxWidth()
-                            .focusProperties { if (hebrew) left = actionsFocus else right = actionsFocus }
-                            .focusSpot("ch_${ch.uniqueKey}", start = ch.uniqueKey == targetFocusKey)
+                        var edge: Modifier = Modifier
                         if (idx == 0) {
-                            cardMod = cardMod
+                            edge = edge
                                 .focusRequester(firstWChFocus)
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP && channels.size > 1) {
@@ -1156,7 +966,7 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                                 }
                         }
                         if (idx == channels.lastIndex) {
-                            cardMod = cardMod
+                            edge = edge
                                 .focusRequester(lastWChFocus)
                                 .onPreviewKeyEvent { ev ->
                                     if (ev.type == KeyEventType.KeyDown && ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && channels.size > 1) {
@@ -1168,95 +978,287 @@ private fun ColumnScope.VesperLiveTvWideWorkspace(
                                 }
                         }
 
-                        TvFocusCardStateful(
-                            onClick = { vm.onChannelClickedInLiveList(ch, false) },
-                            onLongClick = { vm.openChannelContextMenu(ch) },
-                            onFocused = { vm.onChannelFocused(ch) },
-                            selected = isPreviewing || isSelected,
-                            focusedScale = 1.01f,
-                            modifier = cardMod
-                        ) { focused ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(41.dp)
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.width(204.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "${idx + 1}",
-                                        color = if (isPreviewing) RoyalGold else TextMuted,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.width(26.dp)
-                                    )
-                                    ChannelLogo(ch.logoUrl, 30.dp)
-                                    TvMarqueeText(
-                                        text = (if (isPreviewing) "▶ " else "") + ch.name,
-                                        isFocused = focused,
-                                        color = if (isPreviewing || focused) Color.White else TextPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
+                        WideChannelRow(
+                            vm = vm,
+                            ch = ch,
+                            number = idx + 1,
+                            isStart = ch.uniqueKey == targetFocusKey,
+                            isSelected = state.selectedChannel?.uniqueKey == ch.uniqueKey,
+                            isPreviewing = state.previewingChannelKey == ch.uniqueKey,
+                            offsetMinutes = activeServer.profile.epgOffsetMinutes,
+                            revision = state.epgRevision,
+                            minute = state.clockMinute,
+                            windowStartMs = windowStartMs,
+                            windowDurationMs = windowDurationMs,
+                            lang = lang,
+                            actionsFocus = actionsFocus,
+                            edge = edge
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
-                                Row(
-                                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (rowProgs.isEmpty()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(NavyDeep.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                                                .padding(horizontal = 8.dp),
-                                            contentAlignment = Alignment.CenterStart
-                                        ) {
-                                            Text(Loc.t("No guide data", lang), color = TextMuted, fontSize = 12.sp, maxLines = 1)
-                                        }
-                                    } else {
-                                        rowProgs.forEach { prog ->
-                                            val sMs = prog.startUtcMs.coerceIn(windowStartMs, windowEndMs)
-                                            val eMs = prog.endUtcMs.coerceIn(windowStartMs, windowEndMs)
-                                            val weight = ((eMs - sMs).toFloat() / windowDurationMs.toFloat()).coerceAtLeast(0.08f)
-                                            val isLive = prog.startUtcMs <= nowMs && prog.endUtcMs > nowMs
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(weight)
-                                                    .fillMaxHeight()
-                                                    .background(
-                                                        if (isLive) SelectedBg else NavyDeep.copy(alpha = 0.85f),
-                                                        RoundedCornerShape(6.dp)
-                                                    )
-                                                    .border(
-                                                        1.dp,
-                                                        if (isLive) RoyalGold.copy(alpha = 0.7f) else NavyBorder.copy(alpha = 0.55f),
-                                                        RoundedCornerShape(6.dp)
-                                                    )
-                                                    .padding(horizontal = 6.dp),
-                                                contentAlignment = Alignment.CenterStart
-                                            ) {
-                                                Text(
-                                                    text = prog.title,
-                                                    color = if (isLive) Color.White else TextSecondary,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (isLive) FontWeight.Bold else FontWeight.Normal,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+/** One category. [edge] is for the first and the last one, where the list goes round. */
+@Composable
+private fun CategoryRow(vm: AppViewModel, id: String, text: String, isShown: Boolean, tight: Boolean, edge: Modifier, bold: Boolean = false, gold: Boolean = false) {
+    TvFocusCardStateful(
+        onClick = { vm.selectCategory(id) },
+        onFocused = { vm.onCategoryFocused(id) },
+        selected = isShown,
+        modifier = Modifier.fillMaxWidth().focusSpot("cat_$id").then(edge)
+    ) { focused ->
+        TvMarqueeText(
+            text = text,
+            isFocused = focused,
+            color = if (gold) RoyalGoldLight else Color.Unspecified,
+            fontSize = 13.sp,
+            fontWeight = if (bold) FontWeight.Bold else null,
+            modifier = Modifier.padding(horizontal = if (tight) 8.dp else 10.dp, vertical = if (tight) 7.dp else 9.dp)
+        )
+    }
+}
+
+/** One channel of the list. It gets only what it shows, so moving the mark draws two rows and not all of them. [edge] is for the first and the last one. */
+@Composable
+private fun LiveChannelRow(
+    vm: AppViewModel,
+    ch: ChannelItem,
+    isCompact: Boolean,
+    isStart: Boolean,
+    isSelected: Boolean,
+    isPreviewing: Boolean,
+    isFav: Boolean,
+    isRec: Boolean,
+    searchEpgHit: EpgProgram?,
+    offsetMinutes: Int,
+    revision: Int,
+    minute: Long,
+    lang: String,
+    timeFmt: SimpleDateFormat,
+    dateTimeFmt: SimpleDateFormat,
+    edge: Modifier
+) {
+    val nowCheck = remember(minute) { System.currentTimeMillis() }
+    val nowProg = rememberProgramNow(vm, offsetMinutes, ch, revision, minute)
+    TvFocusCardStateful(
+        onClick = { vm.onChannelClickedInLiveList(ch, isCompact) },
+        onLongClick = { vm.openChannelContextMenu(ch) },
+        onFocused = { vm.onChannelFocused(ch) },
+        selected = isPreviewing || isSelected,
+        modifier = Modifier.fillMaxWidth().focusSpot("ch_${ch.uniqueKey}", start = isStart).then(edge)
+    ) { focused ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (ch.logoUrl.isNotBlank()) {
+                AsyncImage(
+                    model = ch.logoUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(NavyDeep)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isPreviewing) {
+                        Text("▶", color = RoyalGold, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                    }
+                    TvMarqueeText(
+                        text = ch.name,
+                        isFocused = focused,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isRec) {
+                        Text("● REC", color = DangerRed, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                    }
+                    if (ch.hasArchive) {
+                        Text("↺", color = TurqBright, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    if (isFav) {
+                        Text("★", color = RoyalGold, fontSize = 13.sp)
+                    }
+                }
+                if (searchEpgHit != null) {
+                    val isHitLive = searchEpgHit.isLiveAt(nowCheck)
+                    val isHitFuture = searchEpgHit.startUtcMs > nowCheck
+                    val badgePrefix = when {
+                        isHitLive -> "● LIVE ${timeFmt.format(Date(searchEpgHit.startUtcMs))}"
+                        isHitFuture -> "🕒 ${dateTimeFmt.format(Date(searchEpgHit.startUtcMs))}"
+                        else -> "↺ ${Loc.t("Aired", lang)} ${dateTimeFmt.format(Date(searchEpgHit.startUtcMs))}"
+                    }
+                    Text(
+                        text = "$badgePrefix · ${searchEpgHit.title}",
+                        color = if (isHitLive) RoyalGoldLight else TurqBright,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isHitLive) {
+                        LinearProgressIndicator(
+                            progress = { searchEpgHit.progressAt(nowCheck) },
+                            color = RoyalGold,
+                            trackColor = NavyDeep,
+                            modifier = Modifier.fillMaxWidth().height(3.dp)
+                        )
+                    }
+                } else if (nowProg != null) {
+                    Text(
+                        text = "${timeFmt.format(Date(nowProg.startUtcMs))} · ${nowProg.title}",
+                        color = TurqBright,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    LinearProgressIndicator(
+                        progress = { nowProg.progressAt(nowCheck) },
+                        color = RoyalGold,
+                        trackColor = NavyDeep,
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                } else {
+                    Text(
+                        text = ch.categoryName.ifBlank { Loc.t("No guide data", lang) },
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WideChannelRow(
+    vm: AppViewModel,
+    ch: ChannelItem,
+    number: Int,
+    isStart: Boolean,
+    isSelected: Boolean,
+    isPreviewing: Boolean,
+    offsetMinutes: Int,
+    revision: Int,
+    minute: Long,
+    windowStartMs: Long,
+    windowDurationMs: Long,
+    lang: String,
+    actionsFocus: FocusRequester,
+    edge: Modifier
+) {
+    val hebrew = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val nowMs = remember(minute) { System.currentTimeMillis() }
+    val windowEndMs = windowStartMs + windowDurationMs
+    val epg = rememberGuide(vm, offsetMinutes, ch, revision)
+    val rowProgs = remember(epg, windowStartMs) {
+        epg?.programs.orEmpty().filter { p ->
+            p.endUtcMs > windowStartMs && p.startUtcMs < windowEndMs
+        }.take(8)
+    }
+    TvFocusCardStateful(
+        onClick = { vm.onChannelClickedInLiveList(ch, false) },
+        onLongClick = { vm.openChannelContextMenu(ch) },
+        onFocused = { vm.onChannelFocused(ch) },
+        selected = isPreviewing || isSelected,
+        focusedScale = 1.01f,
+        modifier = Modifier.fillMaxWidth()
+            // The arrow away from the categories leads to the buttons above
+            .focusProperties { if (hebrew) left = actionsFocus else right = actionsFocus }
+            .focusSpot("ch_${ch.uniqueKey}", start = isStart)
+            .then(edge)
+    ) { focused ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(41.dp)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.width(204.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "$number",
+                    color = if (isPreviewing) RoyalGold else TextMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.width(26.dp)
+                )
+                ChannelLogo(ch.logoUrl, 30.dp)
+                TvMarqueeText(
+                    text = (if (isPreviewing) "▶ " else "") + ch.name,
+                    isFocused = focused,
+                    color = if (isPreviewing || focused) Color.White else TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (rowProgs.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(NavyDeep.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(Loc.t("No guide data", lang), color = TextMuted, fontSize = 12.sp, maxLines = 1)
+                    }
+                } else {
+                    rowProgs.forEach { prog ->
+                        val sMs = prog.startUtcMs.coerceIn(windowStartMs, windowEndMs)
+                        val eMs = prog.endUtcMs.coerceIn(windowStartMs, windowEndMs)
+                        val weight = ((eMs - sMs).toFloat() / windowDurationMs.toFloat()).coerceAtLeast(0.08f)
+                        val isLive = prog.startUtcMs <= nowMs && prog.endUtcMs > nowMs
+                        Box(
+                            modifier = Modifier
+                                .weight(weight)
+                                .fillMaxHeight()
+                                .background(
+                                    if (isLive) SelectedBg else NavyDeep.copy(alpha = 0.85f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isLive) RoyalGold.copy(alpha = 0.7f) else NavyBorder.copy(alpha = 0.55f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = prog.title,
+                                color = if (isLive) Color.White else TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (isLive) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

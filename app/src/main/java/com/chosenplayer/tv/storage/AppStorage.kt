@@ -12,6 +12,9 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -39,8 +42,28 @@ class AppStorage(private val context: Context) {
     fun loadFavorites(): Set<String> = readOrDefault("favorites.json", emptySet())
     fun saveFavorites(favs: Set<String>) = write("favorites.json", favs)
 
-    fun loadSettings(): AppSettings = readOrDefault("settings.json", AppSettings()).withDefaultTheme()
-    fun saveSettings(settings: AppSettings) = write("settings.json", settings)
+    fun loadSettings(): AppSettings = waitingSettings[settingsPath] ?: readOrDefault("settings.json", AppSettings()).withDefaultTheme()
+
+    fun saveSettings(settings: AppSettings): Boolean = synchronized(settingsLock) {
+        waitingSettings.remove(settingsPath)
+        write("settings.json", settings)
+    }
+
+    /** For what changes with every press on the remote: writing a file would stop the screen for a moment. */
+    fun saveSettingsSoon(settings: AppSettings) {
+        waitingSettings[settingsPath] = settings
+        settingsWriter.execute {
+            synchronized(settingsLock) {
+                // Something newer is on its way, or was already saved
+                if (waitingSettings[settingsPath] === settings) {
+                    write("settings.json", settings)
+                    waitingSettings.remove(settingsPath, settings)
+                }
+            }
+        }
+    }
+
+    private val settingsPath: String get() = file("settings.json").path
 
     fun loadEpgOverrides(): Map<String, EpgOverride> = readOrDefault("epg-overrides.json", emptyMap())
     fun saveEpgOverrides(map: Map<String, EpgOverride>) = write("epg-overrides.json", map)
@@ -208,6 +231,11 @@ class AppStorage(private val context: Context) {
 
     private companion object {
         const val PAST_FORMAT = 1
+
+        // The screens, the alarms and the recordings have each a storage of their own, and all of them have to see the same settings
+        val waitingSettings = ConcurrentHashMap<String, AppSettings>()
+        val settingsLock = Any()
+        val settingsWriter: ExecutorService = Executors.newSingleThreadExecutor { Thread(it, "settings").apply { isDaemon = true } }
     }
 
     private inline fun <reified T> write(name: String, value: T): Boolean {

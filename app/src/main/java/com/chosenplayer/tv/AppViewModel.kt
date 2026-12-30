@@ -26,7 +26,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -230,8 +232,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         viewModelScope.launch {
-            delay(1500)
-            if (settings.autoSyncEpg && startMode != StartMode.WITHOUT_SERVER) syncEpg(false)
+            if (!settings.autoSyncEpg || startMode == StartMode.WITHOUT_SERVER) return@launch
+            // First the channels and the picture, and then the guides: they take the line and the processor for a while
+            withTimeoutOrNull(30_000L) { _ui.first { st -> st.servers.any { it.connected } } }
+            delay(8_000L)
+            syncEpg(false)
         }
         viewModelScope.launch {
             delay(4000)

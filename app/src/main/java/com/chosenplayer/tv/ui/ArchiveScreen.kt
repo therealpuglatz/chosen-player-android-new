@@ -205,10 +205,7 @@ internal fun ArchiveWorkspace(vm: AppViewModel, state: AppUiState, recState: Act
                     val isFav = ch.uniqueKey in state.favorites
                     val isRec = recState.isRecording && recState.channelKey == ch.uniqueKey
                     val epgHit = state.archiveSearchEpgHits[ch.uniqueKey]?.takeIf { query.inProgram(it) }
-                    val nowProg = if (epgHit != null) null else remember(ch.uniqueKey, state.epgRevision, state.clockMinute) {
-                        val now = System.currentTimeMillis()
-                        vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch).programs.firstOrNull { it.isLiveAt(now) }
-                    }
+                    val nowProg = if (epgHit != null) null else rememberProgramNow(vm, activeServer.profile.epgOffsetMinutes, ch, state.epgRevision, state.clockMinute)
                     val durBadge = if (ch.archiveHours >= 24) "${ch.archiveHours / 24} ${Loc.t("days", lang)}" else "${ch.archiveHours} ${Loc.t("hours", lang)}"
 
                     var rowMod: Modifier = Modifier.weight(1f)

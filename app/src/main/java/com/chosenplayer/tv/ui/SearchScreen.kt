@@ -156,9 +156,7 @@ internal fun SearchWorkspace(
                     val isRec = recState.isRecording && recState.channelKey == ch.uniqueKey
                     val nowCheck = System.currentTimeMillis()
                     val epgHit = state.liveSearchEpgHits[ch.uniqueKey]?.takeIf { query.inProgram(it) }
-                    val nowProg = if (epgHit != null) null else remember(ch.uniqueKey, state.epgRevision, state.clockMinute) {
-                        vm.epgEngine.resolve(activeServer.profile.epgOffsetMinutes, ch).programs.firstOrNull { it.isLiveAt(nowCheck) }
-                    }
+                    val nowProg = if (epgHit != null) null else rememberProgramNow(vm, activeServer.profile.epgOffsetMinutes, ch, state.epgRevision, state.clockMinute)
                     val isOver = epgHit != null && epgHit.endUtcMs <= nowCheck
 
                     TvFocusCardStateful(

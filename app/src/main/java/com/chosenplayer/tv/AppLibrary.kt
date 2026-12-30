@@ -215,6 +215,8 @@ fun AppViewModel.selectVod(item: VodItem) {
     _ui.value = _ui.value.copy(selectedVod = item, selectedImdb = null, selectedImdbForKey = item.uniqueKey, imdbLoading = true)
     imdbJob?.cancel()
     imdbJob = viewModelScope.launch {
+        // Passing over many posters asks about none of them
+        delay(400)
         val meta = runCatching { imdbService.lookup(item.originalName.ifBlank { item.name }, isSeries = item.isSeries) }.getOrNull()
         if (_ui.value.selectedImdbForKey == item.uniqueKey) {
             _ui.value = _ui.value.copy(selectedImdb = meta, imdbLoading = false)

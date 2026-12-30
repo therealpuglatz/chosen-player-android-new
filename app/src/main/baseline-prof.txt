@@ -1,0 +1,2 @@
+HSPLcom/chosenplayer/tv/**->**(**)**
+Lcom/chosenplayer/tv/**;

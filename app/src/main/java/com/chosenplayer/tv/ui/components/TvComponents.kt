@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
-import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface as TvSurface
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -66,7 +65,7 @@ fun TvMarqueeText(
 ) {
     val mod = if (isFocused) {
         modifier.basicMarquee(
-            iterations = Int.MAX_VALUE,
+            iterations = 3, // each round draws the screen again without a stop, and that is felt in the picture of a weak device
             initialDelayMillis = 350,
             velocity = 48.dp
         )
@@ -148,10 +147,7 @@ fun TvFocusCardStateful(
             },
             focusedBorder = Border(border = BorderStroke(2.8.dp, RoyalGold), shape = shape)
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = focusedScale),
-        glow = ClickableSurfaceDefaults.glow(
-            focusedGlow = Glow(elevationColor = RoyalGold.copy(alpha = 0.48f), elevation = 10.dp)
-        )
+        scale = ClickableSurfaceDefaults.scale(focusedScale = focusedScale)
     ) {
         val effectiveFg = if (isFocused) Color.White else TextPrimary
         CompositionLocalProvider(LocalContentColor provides effectiveFg) {
@@ -227,10 +223,7 @@ fun TvActionButton(
             border = Border(border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)), shape = shape),
             focusedBorder = Border(border = BorderStroke(2.5.dp, Color.White), shape = shape)
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
-        glow = ClickableSurfaceDefaults.glow(
-            focusedGlow = Glow(elevationColor = RoyalGold.copy(alpha = 0.55f), elevation = 10.dp)
-        )
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f)
     ) {
         CompositionLocalProvider(LocalContentColor provides finalFg) {
             Row(
@@ -297,10 +290,7 @@ fun TvNavRailButton(
             },
             focusedBorder = Border(border = BorderStroke(2.5.dp, Color.White), shape = shape)
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
-        glow = ClickableSurfaceDefaults.glow(
-            focusedGlow = Glow(elevationColor = RoyalGold.copy(alpha = 0.5f), elevation = 10.dp)
-        )
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f)
     ) {
         CompositionLocalProvider(LocalContentColor provides finalFg) {
             if (collapsed) {

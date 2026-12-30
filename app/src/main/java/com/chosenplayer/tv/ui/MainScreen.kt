@@ -97,7 +97,12 @@ fun ChosenPlayerAppRoot(
                     sidebarHasFocus ||
                     state.section == MainSection.HOME
                 NavigationSidebar(
-                    state = state,
+                    section = state.section,
+                    lang = lang,
+                    activeServer = state.servers.firstOrNull { it.profile.id == state.activeServerId && it.connected } ?: state.servers.firstOrNull { it.connected },
+                    hiddenChannels = state.hiddenChannels,
+                    hasTelegram = state.hasTelegram,
+                    hasUpdate = state.updateInfo?.hasUpdate == true,
                     isRecording = recState.isRecording,
                     compact = isCompactPhone,
                     expanded = sidebarExpanded,

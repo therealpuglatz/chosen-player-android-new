@@ -6,9 +6,7 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
 import java.io.BufferedInputStream
 import java.io.InputStream
-import java.util.Calendar
 import java.util.Locale
-import java.util.TimeZone
 import java.util.zip.GZIPInputStream
 
 data class XmltvChannelEntry(
@@ -185,34 +183,39 @@ object XmltvParser {
         }
     }
 
-    private fun parseXmltvTime(raw: String?): Long {
-        if (raw.isNullOrBlank()) return 0L
-        val s = raw.trim()
-        val digits = s.takeWhile { it.isDigit() }.length
+    /** "20261230183000 +0200". A guide has two of these in every program, so nothing is built on the way. */
+    internal fun parseXmltvTime(raw: String?): Long {
+        if (raw == null) return 0L
+        var at = 0
+        while (at < raw.length && raw[at] <= ' ') at++
+        var digits = 0
+        while (at + digits < raw.length && raw[at + digits] in '0'..'9') digits++
         if (digits < 12) return 0L
-        return try {
-            val year = s.substring(0, 4).toInt()
-            val month = s.substring(4, 6).toInt() - 1
-            val day = s.substring(6, 8).toInt()
-            val hour = s.substring(8, 10).toInt()
-            val min = s.substring(10, 12).toInt()
-            val sec = if (digits >= 14) s.substring(12, 14).toInt() else 0
-
-            var offsetMin = 0
-            val rest = s.substring(minOf(digits, 14)).trim()
-            if (rest.length >= 5 && (rest[0] == '+' || rest[0] == '-')) {
-                val sign = if (rest[0] == '-') -1 else 1
-                val oh = rest.substring(1, 3).toIntOrNull() ?: 0
-                val om = rest.substring(3, 5).toIntOrNull() ?: 0
-                offsetMin = sign * (oh * 60 + om)
-            }
-
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-            cal.set(Calendar.MILLISECOND, 0)
-            cal.set(year, month, day, hour, min, sec)
-            cal.timeInMillis - offsetMin * 60_000L
-        } catch (_: Exception) {
-            0L
+        fun number(from: Int, length: Int): Int {
+            var n = 0
+            for (i in at + from until at + from + length) n = n * 10 + (raw[i] - '0')
+            return n
         }
+        val month = number(4, 2)
+        if (month !in 1..12) return 0L
+        val minutes = daysTo(number(0, 4), month, number(6, 2)) * 1_440L + number(8, 2) * 60L + number(10, 2)
+        val seconds = if (digits >= 14) number(12, 2) else 0
+
+        var zone = at + minOf(digits, 14)
+        while (zone < raw.length && raw[zone] <= ' ') zone++
+        var ahead = 0
+        if (zone + 5 <= raw.length && (raw[zone] == '+' || raw[zone] == '-')) {
+            fun pair(i: Int) = if (raw[i] in '0'..'9' && raw[i + 1] in '0'..'9') (raw[i] - '0') * 10 + (raw[i + 1] - '0') else 0
+            ahead = pair(zone + 1) * 60 + pair(zone + 3)
+            if (raw[zone] == '-') ahead = -ahead
+        }
+        return ((minutes - ahead) * 60L + seconds) * 1_000L
+    }
+
+    /** The days from 1.1.1970 to this date. The year is counted from March, so that the extra day of February is its last one. */
+    private fun daysTo(year: Int, month: Int, day: Int): Long {
+        val y = if (month <= 2) year - 1 else year
+        val dayOfYear = (153 * (if (month > 2) month - 3 else month + 9) + 2) / 5 + day - 1
+        return y * 365L + y / 4 - y / 100 + y / 400 + dayOfYear - 719_468L
     }
 }

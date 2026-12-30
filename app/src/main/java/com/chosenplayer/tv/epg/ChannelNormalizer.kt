@@ -319,23 +319,29 @@ object ChannelNormalizer {
         return ""
     }
 
+    // Asked about every channel of a server, and there may be tens of thousands: made once
+    private val nameCountryRegex = Regex("^\\s*[\\[\\(|*★●▶◆◉]*\\s*([A-Z]{2,6})\\s*[\\]\\)|:_\\-/•·]")
+    private val categoryCountryRegex = Regex("^\\s*[\\[\\(|*]*\\s*([A-Z]{2,6})\\s*[\\]\\)|:_\\-/•·]")
+    private class CountryWord(val first: String, val inside: String, val last: String, val country: String)
+    private val countryWords by lazy { countryPrefixMap.filterKeys { it.length >= 2 }.map { (k, v) -> CountryWord("$k ", " $k ", " $k", v) } }
+
     fun detectCountry(name: String, category: String, tvgId: String): String {
         if (name.any { it in '\u0590'..'\u05FF' }) return "IL"
         if (name.any { it in '\u0600'..'\u06FF' }) return "AR"
         val dotSuffix = tvgId.substringAfterLast('.', "").uppercase(Locale.ROOT)
         countryPrefixMap[dotSuffix]?.let { return it }
 
-        val prefixMatch = Regex("^\\s*[\\[\\(|*★●▶◆◉]*\\s*([A-Z]{2,6})\\s*[\\]\\)|:_\\-/•·]").find(name.trim().uppercase(Locale.ROOT))
+        val prefixMatch = nameCountryRegex.find(name.trim().uppercase(Locale.ROOT))
         if (prefixMatch != null) {
             countryPrefixMap[prefixMatch.groupValues[1]]?.let { return it }
         }
-        val catPrefix = Regex("^\\s*[\\[\\(|*]*\\s*([A-Z]{2,6})\\s*[\\]\\)|:_\\-/•·]").find(category.trim().uppercase(Locale.ROOT))
+        val catPrefix = categoryCountryRegex.find(category.trim().uppercase(Locale.ROOT))
         if (catPrefix != null) {
             countryPrefixMap[catPrefix.groupValues[1]]?.let { return it }
         }
         val probe = "$name $category".uppercase(Locale.ROOT)
-        for ((k, v) in countryPrefixMap) {
-            if (k.length >= 2 && (probe.startsWith("$k ") || probe.contains(" $k ") || probe.endsWith(" $k"))) return v
+        for (word in countryWords) {
+            if (probe.startsWith(word.first) || probe.contains(word.inside) || probe.endsWith(word.last)) return word.country
         }
         val low = "$name $category".lowercase(Locale.ROOT)
         return when {

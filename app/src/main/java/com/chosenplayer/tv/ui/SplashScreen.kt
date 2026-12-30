@@ -36,15 +36,16 @@ fun LaunchSplashScreen(onFinished: () -> Unit) {
 
     LaunchedEffect(Unit) {
         visiblePhase = true
-        delay(1400)
+        // The channel opens only after this, so it is short
+        delay(600)
         fadeOutPhase = true
-        delay(350)
+        delay(200)
         onFinished()
     }
 
     val entryScale by animateFloatAsState(
         targetValue = if (visiblePhase) 1f else 0.84f,
-        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
         label = "splash_scale"
     )
     val contentAlpha by animateFloatAsState(
@@ -53,7 +54,7 @@ fun LaunchSplashScreen(onFinished: () -> Unit) {
             visiblePhase -> 1f
             else -> 0f
         },
-        animationSpec = tween(durationMillis = 350),
+        animationSpec = tween(durationMillis = 200),
         label = "splash_alpha"
     )
 

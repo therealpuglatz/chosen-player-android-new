@@ -1,6 +1,5 @@
 package com.chosenplayer.tv.ui
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,10 +23,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.chosenplayer.tv.AppUiState
 import com.chosenplayer.tv.BuildConfig
 import com.chosenplayer.tv.MainSection
 import com.chosenplayer.tv.R
+import com.chosenplayer.tv.RuntimeServerState
 import com.chosenplayer.tv.i18n.Loc
 import com.chosenplayer.tv.ui.components.TvNavRailButton
 import com.chosenplayer.tv.ui.theme.*
@@ -47,17 +46,19 @@ internal val MainSection.menuEntry: MainSection get() = when (this) {
 
 @Composable
 internal fun NavigationSidebar(
-    state: AppUiState,
+    section: MainSection,
+    lang: String,
+    activeServer: RuntimeServerState?,
+    hiddenChannels: Set<String>,
+    hasTelegram: Boolean,
+    hasUpdate: Boolean,
     isRecording: Boolean,
     compact: Boolean,
     expanded: Boolean,
     onFocusStateChanged: (Boolean) -> Unit,
     onSelectSection: (MainSection) -> Unit
 ) {
-    val lang = state.language
-    val activeSrv = state.servers.firstOrNull { it.profile.id == state.activeServerId && it.connected }
-        ?: state.servers.firstOrNull { it.connected }
-    val radioCount = activeSrv?.radioChannels?.size ?: 0
+    val radioCount = activeServer?.radioChannels?.size ?: 0
 
     var clockText by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())) }
     LaunchedEffect(Unit) {
@@ -73,16 +74,16 @@ internal fun NavigationSidebar(
     val firstItem = remember { FocusRequester() }
     val lastItem = remember { FocusRequester() }
     val isCollapsed = !expanded
-    val targetWidth = when {
+    // At once and not little by little: every step of it would arrange the whole screen and the small picture again
+    val width = when {
         isCollapsed -> 64.dp
         compact -> 162.dp
         else -> 212.dp
     }
-    val animWidth by animateDpAsState(targetValue = targetWidth, label = "sidebarWidth")
 
     Column(
         modifier = Modifier
-            .width(animWidth)
+            .width(width)
             .fillMaxHeight()
             .background(NavyDeep)
             .border(1.dp, NavyBorder.copy(alpha = 0.75f))
@@ -156,21 +157,23 @@ internal fun NavigationSidebar(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        val archiveCount = activeSrv?.liveChannels?.count { it.hasArchive && it.uniqueKey !in state.hiddenChannels } ?: 0
-        val item: @Composable (MainSection, String, ImageVector, String?) -> Unit = { section, label, icon, badge ->
-            val selected = state.section.menuEntry == section
+        val archiveCount = remember(activeServer?.liveChannels, hiddenChannels) {
+            activeServer?.liveChannels?.count { it.hasArchive && it.uniqueKey !in hiddenChannels } ?: 0
+        }
+        val item: @Composable (MainSection, String, ImageVector, String?) -> Unit = { entry, label, icon, badge ->
+            val selected = section.menuEntry == entry
             TvNavRailButton(
                 label = Loc.t(label, lang),
                 icon = icon,
                 selected = selected,
                 badge = badge,
                 collapsed = isCollapsed,
-                modifier = when (section) {
+                modifier = when (entry) {
                     MainSection.HOME -> Modifier.focusRequester(firstItem).focusProperties { up = lastItem }
                     MainSection.SETTINGS -> Modifier.focusRequester(lastItem).focusProperties { down = firstItem }
                     else -> Modifier
                 }.then(if (selected) Modifier.focusRequester(selectedItem) else Modifier),
-                onClick = { onSelectSection(if (section == LIBRARY && isRecording) MainSection.RECORDINGS else section) }
+                onClick = { onSelectSection(if (entry == LIBRARY && isRecording) MainSection.RECORDINGS else entry) }
             )
         }
         fun count(n: Int) = n.takeIf { it > 0 }?.toString()
@@ -183,7 +186,7 @@ internal fun NavigationSidebar(
         item(MainSection.VOD, "VOD", Icons.Default.Movie, null)
         item(MainSection.SERIES, "Series", Icons.Default.Tv, null)
         item(MainSection.RADIO, "Radio", Icons.Default.Radio, count(radioCount))
-        if (state.hasTelegram) item(MainSection.TELEGRAM, "Telegram", Icons.Default.Forum, null)
+        if (hasTelegram) item(MainSection.TELEGRAM, "Telegram", Icons.Default.Forum, null)
         item(LIBRARY, "My Library", Icons.Default.VideoLibrary, if (isRecording) "REC" else null)
 
         Spacer(modifier = Modifier.height(3.dp))
@@ -192,6 +195,6 @@ internal fun NavigationSidebar(
 
         // Down here nobody passes over it on the way to the channels
         item(MainSection.SEARCH, "Search", Icons.Default.Search, null)
-        item(MainSection.SETTINGS, "Settings", Icons.Default.Settings, if (state.updateInfo?.hasUpdate == true) Loc.t("New", lang) else null)
+        item(MainSection.SETTINGS, "Settings", Icons.Default.Settings, if (hasUpdate) Loc.t("New", lang) else null)
     }
 }

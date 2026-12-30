@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.source.MediaSource
 import com.chosenplayer.tv.epg.EpgEngine
+import com.chosenplayer.tv.epg.XmltvParser
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.player.BufferControl
 import com.chosenplayer.tv.player.DelayedAudioSink
@@ -171,6 +172,49 @@ class GuideTest {
         // Old files are read again only when there is something new
         val n = server.asked.size; engine.syncEnabledSources(); assertEquals(n, server.asked.size)
     }
+
+    @Test fun onlyTheGuidesOfOurCountriesAreLoaded() = runBlocking {
+        for (c in listOf("IL", "US", "ALL")) server.pages["/$c"] = guide(c, "From $c")
+        val engine = EpgEngine(AppStorage(app), listOf("IL", "US", "ALL").map { EpgSourceConfig(Name = it, Url = "${server.base}/$it", CountryCode = it) })
+        engine.countries = setOf("IL"); engine.syncEnabledSources()
+        assertEquals(setOf("/IL", "/ALL"), server.asked.toSet()); assertEquals(2, engine.loadedSourceCount)
+        // Another channel asks for the guide of its country by itself
+        engine.resolve(0, channel("s", tvg = "US").copy(countryHint = "US"))
+        repeat(200) { if (engine.loadedSourceCount < 3) Thread.sleep(20) }; assertEquals(3, engine.loadedSourceCount)
+        assertEquals("From US 3", engine.resolve(0, channel("s", tvg = "US").copy(countryHint = "US")).now())
+    }
+
+    @Test fun aListDoesNotWaitForTheGuide() = runBlocking {
+        server.pages["/1"] = guide("one", "First"); server.pages["/2"] = guide("one", "Second")
+        val engine = EpgEngine(AppStorage(app), emptyList()); val ch = channel("s", tvg = "one")
+        engine.setServerGuide("s", listOf("${server.base}/1"))
+        assertNull("not looked for yet", engine.known(0, ch))
+        assertEquals("First 3", engine.find(0, ch).now()); assertEquals("First 3", engine.known(0, ch)!!.now())
+        assertNull("another shift", engine.known(60, ch))
+        engine.setServerGuide("s", listOf("${server.base}/2"))
+        assertNull("the old one is forgotten", engine.known(0, ch)); assertEquals("Second 3", engine.find(0, ch).now())
+    }
+
+    @Test fun timesOfTheGuideAreReadRight() {
+        val zone = TimeZone.getTimeZone("UTC"); val c = java.util.GregorianCalendar(zone)
+        fun real(y: Int, mo: Int, d: Int, h: Int, mi: Int, s: Int): Long { c.clear(); c.set(y, mo - 1, d, h, mi, s); return c.timeInMillis }
+        for (year in 1999..2032) for (month in 1..12) for (day in listOf(1, 28)) {
+            assertEquals(real(year, month, day, 23, 59, 7), XmltvParser.parseXmltvTime(String.format(Locale.US, "%04d%02d%02d235907", year, month, day)))
+        }
+        val noon = real(2024, 2, 29, 12, 0, 0)
+        assertEquals(noon, XmltvParser.parseXmltvTime("20240229120000 +0000")); assertEquals(noon, XmltvParser.parseXmltvTime(" 202402291200"))
+        assertEquals(noon - 2 * HOUR, XmltvParser.parseXmltvTime("20240229120000 +0200")); assertEquals(noon + 3 * HOUR + HOUR / 2, XmltvParser.parseXmltvTime("20240229120000 -0330"))
+        assertEquals(noon - 2 * HOUR, XmltvParser.parseXmltvTime("202402291200 +0200")); assertEquals(0L, XmltvParser.parseXmltvTime("2024")); assertEquals(0L, XmltvParser.parseXmltvTime(null))
+    }
+
+    @Test fun settingsSavedLaterAreSeenAtOnce() {
+        val storage = AppStorage(app); val file = File(app.filesDir, "settings.json")
+        repeat(50) { storage.saveSettingsSoon(storage.loadSettings().copy(lastServerId = "s$it")); assertEquals("s$it", AppStorage(app).loadSettings().lastServerId) }
+        repeat(200) { if (!file.exists() || !file.readText().contains("\"s49\"")) Thread.sleep(10) }; assertTrue(file.readText().contains("\"s49\""))
+        storage.saveSettingsSoon(storage.loadSettings().copy(lastServerId = "early")); storage.saveSettings(storage.loadSettings().copy(lastServerId = "late"))
+        Thread.sleep(200); assertEquals("late", AppStorage(app).loadSettings().lastServerId); assertTrue(file.readText().contains("\"late\""))
+    }
+
     private fun soon(e: EpgEngine): Boolean {
         val at = EpgEngine::class.java.getDeclaredField("nextSyncAtMs").apply { isAccessible = true }.getLong(e)
         return at - System.currentTimeMillis() < HOUR
@@ -265,6 +309,28 @@ class GuideTest {
         }
         assertTrue(starts("small", 1_000)); assertFalse(starts("medium", 1_000)); assertTrue(starts("medium", 2_000))
         assertFalse(starts("large", 2_000)); assertTrue(starts("large", 4_500)); assertTrue("unknown is medium", starts("?", 2_000))
+    }
+
+    private fun asked(bufferedMs: Long, again: Boolean = false) = LoadControl.Parameters(PlayerId.UNSET, Timeline.EMPTY, MediaSource.MediaPeriodId(Any()), 0L, bufferedMs * 1000, 1f, true, again, androidx.media3.common.C.TIME_UNSET)
+
+    @Test fun aBroadcastThatStopsAgainWaitsLonger() {
+        val control = BufferControl(); control.live = true; control.onPrepared(PlayerId.UNSET)
+        fun starts(ms: Long, again: Boolean = true) = control.shouldStartPlayback(asked(ms, again))
+        assertTrue(starts(1_600, again = false))
+        assertFalse(starts(1_600)); assertTrue(starts(2_600))
+        assertFalse(starts(2_600)); assertFalse(starts(4_900)); assertTrue(starts(5_100))
+        assertFalse(starts(5_100)); assertTrue(starts(8_100)); assertFalse(starts(7_000)); assertTrue(starts(8_100))
+        control.onPrepared(PlayerId.UNSET); assertFalse(starts(1_600)); assertTrue("another channel", starts(2_600))
+        control.live = false; control.onPrepared(PlayerId.UNSET); repeat(4) { assertFalse(starts(1_600)); assertTrue("a movie", starts(2_600)) }
+    }
+
+    @Test fun aHeavyChannelDoesNotFillTheMemory() {
+        val control = BufferControl(128 * 1024); control.onPrepared(PlayerId.UNSET)
+        assertTrue(control.shouldContinueLoading(asked(5_000)))
+        repeat(2) { control.allocator.allocate() }
+        assertFalse(control.shouldContinueLoading(asked(5_000))); assertTrue("a little is always kept", control.shouldContinueLoading(asked(3_000)))
+        assertTrue("it cannot get more, so it plays", control.shouldStartPlayback(asked(5_000, again = true)))
+        val mb = 1024L * 1024; assertEquals(listOf(24, 48, 100), listOf(64, 192, 1024).map { (BufferControl.capFor(it * mb) / mb).toInt() })
     }
 
     @Test fun soundDelayMovesTheClock() {

@@ -1,17 +1,20 @@
 package com.chosenplayer.tv.epg
 
+import android.os.Process
 import com.chosenplayer.tv.model.*
 import com.chosenplayer.tv.sources.SharedHttp
 import com.chosenplayer.tv.storage.AppStorage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +27,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -42,7 +46,8 @@ class EpgEngine(
     }
     private val providerEpg = ConcurrentHashMap<String, ConcurrentHashMap<String, List<EpgProgram>>>()
     private val loadedSources = ConcurrentHashMap<String, Map<String, XmltvChannelEntry>>()
-    private val matchCache = ConcurrentHashMap<String, CachedResolution>()
+    // Replaced and not emptied: an answer that is still being looked for in the old guide goes to the old map
+    @Volatile private var matchCache = ConcurrentHashMap<String, CachedResolution>()
     private val nameKeys = ConcurrentHashMap<String, NameKeys>()
     private val links = ConcurrentHashMap<String, Links>()
     private val linksMutex = Mutex()
@@ -60,7 +65,13 @@ class EpgEngine(
     }
 
     @Volatile private var index: GuideIndex = GuideIndex.EMPTY
+    @Volatile private var indexedAtNs: Long = 0L
+    @Volatile private var hasNew = false // loaded, and not in the index yet
     @Volatile private var nextSyncAtMs: Long = 0L
+
+    /** The countries of the channels. The guide of another country is not loaded: some of them are very big. Empty when they are not known. */
+    @Volatile var countries: Set<String> = emptySet()
+
     /** Of the general guides and of the guides of the servers together. */
     val totalIndexedChannels: Int get() = index.entries.size + serverGuides.values.sumOf { it.entries.size }
     @Volatile var loadedSourceCount: Int = 0
@@ -110,7 +121,7 @@ class EpgEngine(
         syncMutex.withLock {
             // Prioritize fast gzipped epgshare01 / iptv-epg feeds (Sports, US, UK, IL) BEFORE slower feeds
             val bundled = sources
-                .filter { it.Enabled && it.Url.startsWith("http") }
+                .filter { it.Enabled && it.Url.startsWith("http") && isWanted(it) }
                 .sortedWith(
                     compareBy<EpgSourceConfig> { if (it.Url.contains("epgshare01", true)) 0 else if (it.Url.endsWith(".gz", true)) 1 else 2 }
                         .thenBy { it.Priority }
@@ -120,21 +131,21 @@ class EpgEngine(
             val byRegion = sources.filter { loadedSources.containsKey(it.Url) }
             val enabled = (customSources + bundled + byRegion).distinctBy { it.Url }
 
-            val doneCount = AtomicInteger(0)
+            val done = AtomicInteger(0)
             val failed = AtomicInteger(0)
-            val total = enabled.size
-            val gate = Semaphore(4)
+            val gate = Semaphore(DOWNLOADS)
 
             coroutineScope {
                 enabled.map { src ->
-                    async(Dispatchers.IO) {
-                        gate.withPermit {
-                            if (!load(src, force)) failed.incrementAndGet()
-                            onProgress(doneCount.incrementAndGet(), total)
-                        }
+                    async {
+                        gate.withPermit { if (!load(src, force)) failed.incrementAndGet() }
+                        // Putting everything in order again takes long, and every row on the screen asks again: not after each guide
+                        if (index.entries.isEmpty() || System.nanoTime() - indexedAtNs > SHOW_EVERY_NS) showLoaded()
+                        onProgress(done.incrementAndGet(), enabled.size)
                     }
                 }.awaitAll()
             }
+            showLoaded()
             for (serverId in serverGuideUrls.keys) {
                 if (!loadServerGuide(serverId, force)) failed.incrementAndGet()
             }
@@ -144,15 +155,34 @@ class EpgEngine(
         }
     }
 
+    private fun isWanted(src: EpgSourceConfig) =
+        countries.isEmpty() || src.CountryCode.isBlank() || src.CountryCode.equals("ALL", true) || src.CountryCode.uppercase(Locale.ROOT) in countries
+
+    private suspend fun showLoaded() {
+        if (!hasNew) return
+        withContext(quietly) { rebuildIndex() }
+        onEpgUpdated?.invoke()
+    }
+
     /** Returns false when there is nothing to show from this source. */
-    private fun load(src: EpgSourceConfig, force: Boolean): Boolean {
+    private suspend fun load(src: EpgSourceConfig, force: Boolean): Boolean {
         if (!force && loadedSources.containsKey(src.Url) && isFresh(cacheFile(src.Url))) return true
-        if (!loadedSources.containsKey(src.Url) && GuideMemory.isAbove(GuideMemory.ENOUGH)) return false
-        val data = runCatching { downloadAndParse(src, force, useOldFile = !loadedSources.containsKey(src.Url)) }.getOrNull()
+        val data = quiet {
+            if (!loadedSources.containsKey(src.Url) && GuideMemory.isAbove(GuideMemory.ENOUGH)) return@quiet null
+            downloadAndParse(src, force, useOldFile = !loadedSources.containsKey(src.Url))
+        }
         if (data.isNullOrEmpty()) return false
         loadedSources[src.Url] = data
-        rebuildIndex()
+        hasNew = true
         return isFresh(cacheFile(src.Url))
+    }
+
+    private suspend fun <T> quiet(work: suspend () -> T): T? = try {
+        withContext(quietly) { work() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) { // also when the memory is full
+        null
     }
 
     /** The guide of one server. It is used only for the channels of that server, because two servers may use the same ids. */
@@ -164,7 +194,7 @@ class EpgEngine(
             return
         }
         if (serverGuideUrls.put(serverId, clean) != clean) serverGuides.remove(serverId)
-        val ok = withContext(Dispatchers.IO) { loadServerGuide(serverId, force = false) }
+        val ok = loadServerGuide(serverId, force = false)
         if (!ok) nextSyncAtMs = minOf(nextSyncAtMs, System.currentTimeMillis() + RETRY_AFTER_MS)
         onEpgUpdated?.invoke()
     }
@@ -173,26 +203,24 @@ class EpgEngine(
         serverGuideUrls.remove(serverId)
         links.remove(serverId)
         if (serverGuides.remove(serverId) != null) {
-            matchCache.clear()
+            matchCache = ConcurrentHashMap()
             onEpgUpdated?.invoke()
         }
     }
 
-    private fun loadServerGuide(serverId: String, force: Boolean): Boolean {
+    private suspend fun loadServerGuide(serverId: String, force: Boolean): Boolean {
         val urls = serverGuideUrls[serverId] ?: return true
         if (!force && serverGuides.containsKey(serverId) && urls.all { isFresh(cacheFile(it)) }) return true
         val loaded = urls.mapIndexedNotNull { i, url ->
-            runCatching {
-                downloadAndParse(EpgSourceConfig(Name = "Server guide", Url = url, Priority = i), force, archiveIds = archiveIds[serverId].orEmpty())
-            }.getOrNull()
+            quiet { downloadAndParse(EpgSourceConfig(Name = "Server guide", Url = url, Priority = i), force, archiveIds = archiveIds[serverId].orEmpty()) }
         }
-        val guide = GuideIndex.build(loaded.flatMap { it.values })
+        val guide = withContext(quietly) { GuideIndex.build(loaded.flatMap { it.values }) }
         if (guide.entries.isEmpty()) return false
         // The server was disconnected or edited in the meantime
         if (serverGuideUrls[serverId] !== urls) return true
         serverGuides[serverId] = guide
         links.remove(serverId)
-        matchCache.clear()
+        matchCache = ConcurrentHashMap()
         return urls.all { isFresh(cacheFile(it)) }
     }
 
@@ -200,7 +228,8 @@ class EpgEngine(
 
     private fun isFresh(file: File) = file.exists() && System.currentTimeMillis() - file.lastModified() < MAX_AGE_MS
 
-    private fun downloadAndParse(
+    /** Runs in the quiet thread, and leaves it free for another guide while this one is on its way. */
+    private suspend fun downloadAndParse(
         cfg: EpgSourceConfig,
         force: Boolean,
         useOldFile: Boolean = true,
@@ -209,7 +238,11 @@ class EpgEngine(
         val file = cacheFile(cfg.Url)
         if (force || !isFresh(file)) {
             // Without a new file the old one is still better than an empty guide
-            runCatching { download(cfg.Url, file) }.onFailure { if (!useOldFile || !file.exists()) throw it }
+            try {
+                withContext(Dispatchers.IO) { download(cfg.Url, file) }
+            } catch (e: IOException) {
+                if (!useOldFile || !file.exists()) throw e
+            }
         }
         return try {
             file.inputStream().use { XmltvParser.parseStream(it, cfg.Name, cfg.CountryCode, cfg.Priority, archiveIds) }
@@ -256,16 +289,32 @@ class EpgEngine(
 
     @Synchronized
     private fun rebuildIndex() {
+        hasNew = false
         index = GuideIndex.build(loadedSources.values.flatMap { it.values })
         loadedSourceCount = loadedSources.size
         links.clear()
-        matchCache.clear()
+        matchCache = ConcurrentHashMap()
+        indexedAtNs = System.nanoTime()
     }
 
+    /** What [resolve] already found, or null when it has to be looked for. For lists, which cannot wait. */
+    fun known(serverOffsetMinutes: Int, channel: ChannelItem): EpgResolution? =
+        matchCache[channel.uniqueKey]?.takeIf { it.serverOffsetMinutes == serverOffsetMinutes }?.resolution
+
+    /** The guide of a channel for the screens: looked for beside them. */
+    suspend fun find(serverOffsetMinutes: Int, channel: ChannelItem): EpgResolution =
+        known(serverOffsetMinutes, channel) ?: withContext(finding) { resolve(serverOffsetMinutes, channel) }
+
+    /** Takes long on a weak device. */
     fun resolve(serverOffsetMinutes: Int, channel: ChannelItem): EpgResolution {
-        matchCache[channel.uniqueKey]?.let { if (it.serverOffsetMinutes == serverOffsetMinutes) return it.resolution }
+        val cache = matchCache
+        cache[channel.uniqueKey]?.let { if (it.serverOffsetMinutes == serverOffsetMinutes) return it.resolution }
+        val fromServer = providerEpg[channel.serverId]?.get(channel.id)
+        val chosen = overrides[channel.uniqueKey]
         val res = resolveInternal(serverOffsetMinutes, channel)
-        matchCache[channel.uniqueKey] = CachedResolution(serverOffsetMinutes, res)
+        cache[channel.uniqueKey] = CachedResolution(serverOffsetMinutes, res)
+        // Something newer arrived in the meantime: this answer is not kept
+        if (providerEpg[channel.serverId]?.get(channel.id) !== fromServer || overrides[channel.uniqueKey] !== chosen) cache.remove(channel.uniqueKey)
 
         val cc = channel.countryHint.ifBlank { ChannelNormalizer.detectCountry(channel.name, channel.categoryName, channel.tvgId) }
         if (cc.isNotEmpty()) {
@@ -286,19 +335,13 @@ class EpgEngine(
         if (matching.isEmpty()) return
 
         bgScope.launch {
-            var anyLoaded = false
             for (src in matching) {
-                if (GuideMemory.isAbove(GuideMemory.ENOUGH)) break
-                val data = runCatching { downloadAndParse(src, false) }.getOrNull()
-                if (!data.isNullOrEmpty()) {
-                    loadedSources[src.Url] = data
-                    anyLoaded = true
-                }
+                val data = quiet { if (GuideMemory.isAbove(GuideMemory.ENOUGH)) null else downloadAndParse(src, false) }
+                if (data.isNullOrEmpty()) continue
+                loadedSources[src.Url] = data
+                hasNew = true
             }
-            if (anyLoaded) {
-                rebuildIndex()
-                onEpgUpdated?.invoke()
-            }
+            showLoaded()
         }
     }
 
@@ -360,6 +403,19 @@ class EpgEngine(
         private const val MAX_AGE_MS = 6L * 3_600_000L
         private const val RETRY_AFTER_MS = 30L * 60_000L
         private const val MAX_GUIDE_BYTES = 200L * 1024 * 1024
+        private const val DOWNLOADS = 2
+        private const val SHOW_EVERY_NS = 20_000_000_000L
+
+        // Two at a time, so that a new list leaves processors for the picture
+        private val finding = Dispatchers.Default.limitedParallelism(2)
+
+        /** Guides are read by one thread that gives way to the picture and to the remote. */
+        private val quietly = Executors.newSingleThreadExecutor { work ->
+            Thread({
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+                work.run()
+            }, "guides").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
 
         // A guide may take minutes to arrive, but must not hold the others forever
         private val guideClient = SharedHttp.client.newBuilder().callTimeout(5, TimeUnit.MINUTES).build()
@@ -549,7 +605,7 @@ class EpgEngine(
     fun replaceManualOverrides(all: Map<String, EpgOverride>) {
         overrides.clear()
         overrides.putAll(all)
-        matchCache.clear()
+        matchCache = ConcurrentHashMap()
     }
 
     fun setCustomXmltvUrls(urls: List<String>) {
