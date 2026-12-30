@@ -210,8 +210,17 @@ jobs:
         with:
           gradle-version: 8.9
 
-      # The tests bring it by themselves, but without trying again, and one bad moment of the network fails all of them
+      # The tests bring it by themselves, but one bad moment of the network fails all of them. So it is brought first, and kept
+      - name: Look for a kept simulated Android
+        id: simulated
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-14-10818077-i7
+
       - name: Bring the simulated Android
+        if: ${{ steps.simulated.outputs.cache-hit != 'true' }}
+        timeout-minutes: 20
         env:
           VERSION: 14-robolectric-10818077-i7
           SHA512: 7cdc0b1306e7865f1acd25a363073149654caee5b8e278c5ae37ff4724185724eff39f0b0111800b521e640bb28698d9d2e655134a801569a0f07470e7b5f455
@@ -219,12 +228,31 @@ jobs:
           place="org/robolectric/android-all-instrumented/$VERSION"
           name="android-all-instrumented-$VERSION.jar"
           mkdir -p "$HOME/.m2/repository/$place"
-          curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/$name" "https://repo1.maven.org/maven2/$place/$name"
-          echo "$SHA512  $RUNNER_TEMP/$name" | sha512sum --check
-          mv "$RUNNER_TEMP/$name" "$HOME/.m2/repository/$place/$name"
+          # Two places with the same file. One that stands still is left after 20 seconds
+          for try in 1 2 3; do
+            for from in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+              echo "Try $try: $from"
+              if curl -fsSL --connect-timeout 15 --speed-limit 200000 --speed-time 20 --max-time 180 -o "$RUNNER_TEMP/$name" "$from/$place/$name" \
+                && echo "$SHA512  $RUNNER_TEMP/$name" | sha512sum --check; then
+                mv "$RUNNER_TEMP/$name" "$HOME/.m2/repository/$place/$name"
+                exit 0
+              fi
+              sleep 5
+            done
+          done
+          echo "::error title=Download failed::The simulated Android could not be downloaded"
+          exit 1
+
+      - name: Keep the simulated Android
+        if: ${{ steps.simulated.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-14-10818077-i7
 
       - name: Run tests
         id: tests
+        timeout-minutes: 60
         run: |
           set -o pipefail
           gradle testReleaseUnitTest --no-daemon 2>&1 | tee "$RUNNER_TEMP/tests.log"
