@@ -210,6 +210,19 @@ jobs:
         with:
           gradle-version: 8.9
 
+      # The tests bring it by themselves, but without trying again, and one bad moment of the network fails all of them
+      - name: Bring the simulated Android
+        env:
+          VERSION: 14-robolectric-10818077-i7
+          SHA512: 7cdc0b1306e7865f1acd25a363073149654caee5b8e278c5ae37ff4724185724eff39f0b0111800b521e640bb28698d9d2e655134a801569a0f07470e7b5f455
+        run: |
+          place="org/robolectric/android-all-instrumented/$VERSION"
+          name="android-all-instrumented-$VERSION.jar"
+          mkdir -p "$HOME/.m2/repository/$place"
+          curl -fsSL --retry 8 --retry-all-errors --retry-delay 10 -o "$RUNNER_TEMP/$name" "https://repo1.maven.org/maven2/$place/$name"
+          echo "$SHA512  $RUNNER_TEMP/$name" | sha512sum --check
+          mv "$RUNNER_TEMP/$name" "$HOME/.m2/repository/$place/$name"
+
       - name: Run tests
         id: tests
         run: |
