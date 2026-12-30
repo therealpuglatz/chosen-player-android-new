@@ -216,39 +216,41 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-14-10818077-i7
+          key: robolectric-14-10818077-i7-15-12650502-i7
 
       - name: Bring the simulated Android
         if: ${{ steps.simulated.outputs.cache-hit != 'true' }}
         timeout-minutes: 20
-        env:
-          VERSION: 14-robolectric-10818077-i7
-          SHA512: 7cdc0b1306e7865f1acd25a363073149654caee5b8e278c5ae37ff4724185724eff39f0b0111800b521e640bb28698d9d2e655134a801569a0f07470e7b5f455
         run: |
-          place="org/robolectric/android-all-instrumented/$VERSION"
-          name="android-all-instrumented-$VERSION.jar"
-          mkdir -p "$HOME/.m2/repository/$place"
-          # Two places with the same file. One that stands still is left after 20 seconds
-          for try in 1 2 3; do
-            for from in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
-              echo "Try $try: $from"
-              if curl -fsSL --connect-timeout 15 --speed-limit 200000 --speed-time 20 --max-time 180 -o "$RUNNER_TEMP/$name" "$from/$place/$name" \
-                && echo "$SHA512  $RUNNER_TEMP/$name" | sha512sum --check; then
-                mv "$RUNNER_TEMP/$name" "$HOME/.m2/repository/$place/$name"
-                exit 0
-              fi
-              sleep 5
+          # Android 14 runs the tests, and the newest one (15) is needed to start them
+          bring() {
+            place="org/robolectric/android-all-instrumented/$1"
+            name="android-all-instrumented-$1.jar"
+            mkdir -p "$HOME/.m2/repository/$place"
+            # Two places with the same file. One that stands still is left after 20 seconds
+            for try in 1 2 3; do
+              for from in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+                echo "Try $try: $from $name"
+                if curl -fsSL --connect-timeout 15 --speed-limit 200000 --speed-time 20 --max-time 180 -o "$RUNNER_TEMP/$name" "$from/$place/$name" \
+                  && echo "$2  $RUNNER_TEMP/$name" | sha512sum --check; then
+                  mv "$RUNNER_TEMP/$name" "$HOME/.m2/repository/$place/$name"
+                  return 0
+                fi
+                sleep 5
+              done
             done
-          done
-          echo "::error title=Download failed::The simulated Android could not be downloaded"
-          exit 1
+            echo "::error title=Download failed::$name could not be downloaded"
+            return 1
+          }
+          bring 14-robolectric-10818077-i7 7cdc0b1306e7865f1acd25a363073149654caee5b8e278c5ae37ff4724185724eff39f0b0111800b521e640bb28698d9d2e655134a801569a0f07470e7b5f455
+          bring 15-robolectric-12650502-i7 87bdd0341838f5f630e1ff412ab29cb2f06e0f8cb7751f14679d11b4ee6084873001f8f6a8581ae6e139fa7c9a654b632412827430f984ebecc3c2588674f7e7
 
       - name: Keep the simulated Android
         if: ${{ steps.simulated.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-14-10818077-i7
+          key: robolectric-14-10818077-i7-15-12650502-i7
 
       - name: Run tests
         id: tests
