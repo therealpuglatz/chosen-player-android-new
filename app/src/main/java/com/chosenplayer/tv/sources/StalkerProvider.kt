@@ -9,6 +9,7 @@ import java.io.InterruptedIOException
 
 import com.chosenplayer.tv.epg.ChannelNormalizer
 import com.chosenplayer.tv.model.*
+import com.chosenplayer.tv.player.FaultLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -133,6 +134,8 @@ class StalkerProvider(
 
     companion object {
         private const val MAG_UA = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 MAG250 stbapp ver: 4 rev: 1812"
+
+        internal const val MAX_ANSWER_BYTES = 16L * 1024 * 1024
 
         fun normalizeEndpoint(input: String): String {
             var trimmed = input.trim()
@@ -280,6 +283,8 @@ class StalkerProvider(
                     lastDiagError = "HTTP ${resp.code} on $action"
                     throw IllegalStateException("Portal HTTP ${resp.code} ($action)")
                 }
+                // The text and what is made of it take several times more memory than the answer itself
+                if (resp.body?.source()?.request(MAX_ANSWER_BYTES + 1) == true) throw IOException("The answer of the portal is too large ($action)")
                 var body = resp.body?.string()?.trim()?.trimStart('\uFEFF')?.trim() ?: ""
                 if (body.isEmpty()) return@use null
                 if (Regex("^(authorization failed|authentication failed|access denied|unauthorized|forbidden)\\b", RegexOption.IGNORE_CASE).containsMatchIn(body)) {
@@ -2229,47 +2234,21 @@ class StalkerProvider(
     }
 
     // Bulk Provider EPG fetch (so Stalker EPG schedules are also searchable in Live TV!)
-    override suspend fun fetchBulkProviderEpg(): Map<String, List<EpgProgram>> {
-        val result = HashMap<String, MutableList<EpgProgram>>()
+    override suspend fun fetchBulkProviderEpg(): Map<String, List<EpgProgram>> = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(buildApiUrl("itv", "get_epg_info", "period" to "12"))
+        for ((k, v) in buildHeaders()) request.header(k, v)
         try {
-            val js = callJs("itv", "get_epg_info", "period" to "12")
-            collectBulkEpg(js, null, result, 0)
-            result.values.forEach { it.sortBy { p -> p.startUtcMs } }
-        } catch (_: Exception) {
-        }
-        return result
-    }
-
-    private fun collectBulkEpg(value: Any?, channelId: String?, result: HashMap<String, MutableList<EpgProgram>>, depth: Int) {
-        if (depth > 6 || value == null) return
-        when (value) {
-            is JSONArray -> {
-                for (i in 0 until value.length()) {
-                    collectBulkEpg(value.opt(i), channelId, result, depth + 1)
+            SharedHttp.noRedirectClient.newCall(request.build()).execute().use { resp ->
+                absorbSetCookies(resp.headers("Set-Cookie"))
+                val body = resp.body
+                if (resp.code >= 300 || body == null) return@use emptyMap()
+                val guide = PortalGuide(::parseSingleStalkerEpgRow)
+                guide.read(body.byteStream()).also {
+                    if (guide.isCut) FaultLog.add("the guide of the portal is too big and was read only in part")
                 }
             }
-            is JSONObject -> {
-                val chId = value.optString("ch_id", value.optString("channel_id", "")).trim().ifEmpty { channelId ?: "" }
-                val parsed = parseSingleStalkerEpgRow(value)
-                if (parsed != null && chId.isNotEmpty()) {
-                    result.getOrPut(chId) { ArrayList() }.add(parsed)
-                    return
-                }
-                for (wrapper in listOf("data", "epg", "programs", "programmes")) {
-                    if (value.has(wrapper)) {
-                        collectBulkEpg(value.opt(wrapper), chId.ifEmpty { value.optString("id", "").trim() }, result, depth + 1)
-                        return
-                    }
-                }
-                val keys = value.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = value.opt(k)
-                    if (v is JSONObject || v is JSONArray) {
-                        collectBulkEpg(v, chId.ifEmpty { k }, result, depth + 1)
-                    }
-                }
-            }
+        } catch (_: IOException) {
+            emptyMap()
         }
     }
 
@@ -2396,6 +2375,7 @@ class StalkerProvider(
 
     override suspend fun resolveCatchupUrl(channel: ChannelItem, program: EpgProgram): Pair<String, Map<String, String>>? {
         val cmdCandidates = ArrayList<String>()
+        lastLinkError = ""
         if (program.providerCmd.isNotBlank()) cmdCandidates.add(program.providerCmd.trim())
         if (program.providerProgramId.isNotBlank()) cmdCandidates.add("auto /media/${program.providerProgramId.trim()}.mpg")
 
@@ -2416,6 +2396,10 @@ class StalkerProvider(
             val url = "${m.groupValues[1]}/timeshift/${m.groupValues[2]}/${m.groupValues[3]}/$durMin/$startStr/${m.groupValues[4]}.$ext"
             return url to buildStreamHeaders()
         }
+        FaultLog.add(
+            "no link to the archive: address in the guide=${program.providerCmd.isNotBlank()}, number in the guide=${program.providerProgramId.isNotBlank()}, " +
+                "the portal said \"${lastLinkError.take(40)}\""
+        )
         return null
     }
 

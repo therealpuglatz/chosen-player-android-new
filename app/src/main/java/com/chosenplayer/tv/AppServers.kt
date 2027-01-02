@@ -307,7 +307,12 @@ fun AppViewModel.connectServer(serverId: String, autoOpenLastChannel: Boolean = 
                     }
                 }
 
+                // Written before and after, because a big answer is what may fill the memory
+                FaultLog.add("asking for the guide of all the channels: ${memoryText()}")
+                FaultLog.save()
                 val bulk = runCatching { provider.fetchBulkProviderEpg() }.getOrDefault(emptyMap())
+                FaultLog.add("the server told ${bulk.values.sumOf { it.size }} programs of ${bulk.size} channels: ${memoryText()}")
+                FaultLog.save()
                 if (bulk.isNotEmpty() && providers[serverId] === provider) {
                     epgEngine.setBulkProviderPrograms(serverId, bulk)
                     _ui.value = _ui.value.copy(epgRevision = _ui.value.epgRevision + 1)

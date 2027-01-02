@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.lifecycle.viewModelScope
 import com.chosenplayer.tv.epg.ChannelNormalizer
 import com.chosenplayer.tv.epg.EpgEngine
+import com.chosenplayer.tv.epg.GuideMemory
 import com.chosenplayer.tv.epg.SearchQuery
 import com.chosenplayer.tv.model.*
 import kotlinx.coroutines.CancellationException
@@ -156,7 +157,7 @@ private class PastReader(
     /** Returns false when there is nothing more to ask, or no one to answer. */
     suspend fun askNext(worker: Int): Boolean {
         if (silent.get() >= GIVE_UP_AFTER || asked.incrementAndGet() > if (searching) SEARCH_QUESTIONS else QUIET_QUESTIONS) return false
-        if (stored.get() > MAX_PROGRAMS) return false
+        if (stored.get() > MAX_PROGRAMS || GuideMemory.isAbove(GuideMemory.ENOUGH)) return false
         val prov = vm.providers[serverId] ?: return false
         val ch = take(worker) ?: return false
         val since = since(ch)
