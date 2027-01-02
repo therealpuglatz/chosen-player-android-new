@@ -34,6 +34,8 @@ internal fun AppViewModel.startPlaying(target: NowPlaying, startPositionMs: Long
     freshLinkTried = false
     reconnectsBesideRecording = 0
     resumeOnReturn = false
+    archiveFlow?.next?.cancel()
+    archiveFlow = if (target is NowPlaying.Catchup) ArchiveFlow() else null
     val liveKey = (target as? NowPlaying.Live)?.channel?.uniqueKey ?: ""
     player.prepareLoading(target.title, target.subtitle, target.isLive, liveKey, startPositionMs, jumpsAfterOpening = target is NowPlaying.Catchup)
     _ui.value = _ui.value.copy(nowPlaying = target)

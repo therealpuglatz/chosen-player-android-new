@@ -486,6 +486,8 @@ class ChosenExoPlayer(private val context: Context) {
     /** The stream stopped. Returns true when the app will start it again. */
     var onConnectionLost: ((hadPlayed: Boolean, refused: Boolean) -> Boolean)? = null
     var onReady: (() -> Unit)? = null
+    /** An item that is not a broadcast played to its end. */
+    var onEnded: (() -> Unit)? = null
     /** The server cannot open the item in the middle, so it plays from its beginning. */
     var onStartIgnored: ((wantedMs: Long) -> Unit)? = null
     /** The place in the middle could not be reached. [opened] is false when the item itself did not open. */
@@ -695,6 +697,7 @@ class ChosenExoPlayer(private val context: Context) {
                 if (playbackState == Player.STATE_ENDED && _state.value.isLive && !liveItemIsFile && isHttp) {
                     if (!askForReconnect()) showError(CONNECTION_LOST)
                 }
+                if (playbackState == Player.STATE_ENDED && !_state.value.isLive) onEnded?.invoke()
             }
 
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {

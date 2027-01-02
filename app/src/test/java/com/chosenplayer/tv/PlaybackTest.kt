@@ -85,6 +85,7 @@ class FakeServer {
     @Volatile var bodies = mapOf<String, String>()   // answers by the beginning of the path
     @Volatile var freeze = false          // keeps connections open without data
     @Volatile var liveSeconds = Double.MAX_VALUE  // closes a broadcast cleanly after that much material
+    @Volatile var archiveSeconds: ((String) -> Double)? = null  // how much material there is behind a link of the archive
     @Volatile var archiveSeeks = true     // false: the archive comes without its length, so nobody can jump inside it
     @Volatile var asPlaylist: (Hit) -> Boolean = { false }  // an address of a channel that brings a list of parts (HLS)
     @Volatile var playlistHead = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n"
@@ -145,7 +146,8 @@ class FakeServer {
                     out.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(body)
                 }
                 path.startsWith("/movie") || path.startsWith("/file") || archiveSeeks && path.startsWith("/timeshift") -> {
-                    val total = (if (path.startsWith("/file")) 200 else movieFrames).toLong() * FRAME
+                    val frames = archiveSeconds?.takeIf { path.startsWith("/timeshift") }?.let { (it(path) * FPS).toInt() }
+                    val total = (frames ?: if (path.startsWith("/file")) 200 else movieFrames).toLong() * FRAME
                     out.write(("HTTP/1.1 ${if (range > 0) "206 P" else "200 OK"}\r\nContent-Type: audio/aac\r\nAccept-Ranges: bytes\r\nContent-Range: bytes $range-${total - 1}/$total\r\n" +
                         "Content-Length: ${total - range}\r\nConnection: close\r\n\r\n").toByteArray())
                     var pos = range
@@ -157,7 +159,8 @@ class FakeServer {
                 else -> {
                     out.write("HTTP/1.1 200 OK\r\nContent-Type: audio/aac\r\nConnection: close\r\n\r\n".toByteArray())
                     var sent = 0
-                    while (sent / FPS < liveSeconds) { if (freeze) { Thread.sleep(5); if (s.isClosed) return; continue }; out.write(frame); sent++ }
+                    val seconds = archiveSeconds?.takeIf { path.startsWith("/timeshift") }?.invoke(path) ?: liveSeconds
+                    while (sent / FPS < seconds) { if (freeze) { Thread.sleep(5); if (s.isClosed) return; continue }; out.write(frame); sent++ }
                 }
             }
             out.flush(); s.shutdownOutput(); Thread.sleep(300)

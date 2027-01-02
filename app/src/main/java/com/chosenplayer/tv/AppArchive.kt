@@ -70,41 +70,49 @@ fun AppViewModel.openCatchupForChannel(channel: ChannelItem) {
         _ui.value = _ui.value.copy(catchupPrograms = known.asReversed().map { it.shifted(serverShiftMs) })
     }
 
-    val prov = providers[channel.serverId]
-    if (prov != null) {
+    if (channel.serverId in providers) {
         viewModelScope.launch {
-            val provPast = runCatching { prov.fetchCatchupPrograms(channel) }.getOrDefault(emptyList())
-            val provIsPlaceholder = provPast.isEmpty() ||
-                com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderCatchupList(provPast)
-            if (!provIsPlaceholder && provPast.isNotEmpty()) {
-                rememberPast(channel, provPast)
-                epgEngine.mergeProviderPrograms(channel.serverId, channel.id, provPast)
-            }
-            val merged = when {
-                provIsPlaceholder && xmltvPast.isNotEmpty() -> {
-                    // Replace TimeShift placeholders with real XMLTV programs while attaching the overlapping Stalker slot's providerProgramId/providerCmd!
-                    xmltvPast.map { xp ->
-                        val slot = findBestOverlappingProviderSlot(provPast, xp.original())
-                        if (slot != null) {
-                            xp.copy(
-                                providerProgramId = slot.providerProgramId.ifBlank { xp.providerProgramId },
-                                providerCmd = slot.providerCmd.ifBlank { xp.providerCmd }
-                            )
-                        } else xp
-                    }
-                }
-                provPast.isNotEmpty() || known.isNotEmpty() -> {
-                    // What was read before may go back more days than this answer
-                    val told = provPast.mapTo(HashSet()) { it.startUtcMs }
-                    (provPast + known.filter { it.startUtcMs !in told && it.endUtcMs <= now - serverShiftMs })
-                        .sortedByDescending { it.startUtcMs }.map { it.shifted(serverShiftMs) }
-                }
-                else -> xmltvPast
-            }
+            val merged = askForPast(channel, xmltvPast, known, serverShiftMs)
             _ui.value = _ui.value.copy(catchupLoading = false, catchupPrograms = merged)
         }
     } else {
         _ui.value = _ui.value.copy(catchupLoading = false)
+    }
+}
+
+/** Asks the server what the channel showed, and joins the answer with the guide and with what was known before. */
+internal suspend fun AppViewModel.askForPast(
+    channel: ChannelItem, xmltvPast: List<EpgProgram>, known: List<EpgProgram>, serverShiftMs: Long
+): List<EpgProgram> {
+    val now = System.currentTimeMillis()
+    val prov = providers[channel.serverId] ?: return xmltvPast
+    val provPast = runCatching { prov.fetchCatchupPrograms(channel) }.getOrDefault(emptyList())
+    val provIsPlaceholder = provPast.isEmpty() ||
+        com.chosenplayer.tv.epg.ChannelNormalizer.isPlaceholderCatchupList(provPast)
+    if (!provIsPlaceholder && provPast.isNotEmpty()) {
+        rememberPast(channel, provPast)
+        epgEngine.mergeProviderPrograms(channel.serverId, channel.id, provPast)
+    }
+    return when {
+        provIsPlaceholder && xmltvPast.isNotEmpty() -> {
+            // Replace TimeShift placeholders with real XMLTV programs while attaching the overlapping Stalker slot's providerProgramId/providerCmd!
+            xmltvPast.map { xp ->
+                val slot = findBestOverlappingProviderSlot(provPast, xp.original())
+                if (slot != null) {
+                    xp.copy(
+                        providerProgramId = slot.providerProgramId.ifBlank { xp.providerProgramId },
+                        providerCmd = slot.providerCmd.ifBlank { xp.providerCmd }
+                    )
+                } else xp
+            }
+        }
+        provPast.isNotEmpty() || known.isNotEmpty() -> {
+            // What was read before may go back more days than this answer
+            val told = provPast.mapTo(HashSet()) { it.startUtcMs }
+            (provPast + known.filter { it.startUtcMs !in told && it.endUtcMs <= now - serverShiftMs })
+                .sortedByDescending { it.startUtcMs }.map { it.shifted(serverShiftMs) }
+        }
+        else -> xmltvPast
     }
 }
 
@@ -179,12 +187,13 @@ internal fun AppViewModel.beginArchiveLater(wantedMs: Long): Boolean {
 /** The server did not bring the place in the middle. Whatever happens, the program itself opens, as it does from the list. */
 internal fun AppViewModel.onArchiveJumpFailed(wantedMs: Long, opened: Boolean) {
     val target = _ui.value.nowPlaying as? NowPlaying.Catchup ?: return
+    if (skipLostRest()) return
     if (opened && beginArchiveLater(wantedMs)) return
     openArchive(target.copy(skippedMs = 0L), onlyOneTry = false)
     showBanner(FROM_THE_BEGINNING)
 }
 
-private fun AppViewModel.openArchive(target: NowPlaying.Catchup, onlyOneTry: Boolean) {
+internal fun AppViewModel.openArchive(target: NowPlaying.Catchup, onlyOneTry: Boolean) {
     reconnect.reset()
     player.prepareLoading(target.title, target.subtitle, isLive = false, jumpsAfterOpening = true, onlyOneTry = onlyOneTry)
     _ui.value = _ui.value.copy(nowPlaying = target)

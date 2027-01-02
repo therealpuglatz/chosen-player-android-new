@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.Player
 import com.chosenplayer.tv.backup.BackupManager
 import com.chosenplayer.tv.backup.BackupTransferServer
 import com.chosenplayer.tv.epg.EpgEngine
@@ -92,6 +93,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal var liveCategoryLoadJob: Job? = null
     internal var openAfterSplash: (() -> Unit)? = null
     internal var archivePlace = ArchivePlace()
+    internal var archiveFlow: ArchiveFlow? = null
     internal var activeLiveList: List<ChannelItem> = emptyList()
     internal var afterPin: (() -> Unit)? = null
     internal var afterConfirm: (() -> Unit)? = null
@@ -149,7 +151,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             recordings.schedule.collect { _ui.value = _ui.value.copy(scheduledRecordings = it) }
         }
         player.onLinkRejected = { httpCode -> openFreshLink(httpCode) }
-        player.onConnectionLost = { hadPlayed, refused -> scheduleReconnect(hadPlayed, refused) }
+        player.onConnectionLost = { hadPlayed, refused -> isArchiveOver(hadPlayed) || scheduleReconnect(hadPlayed, refused) }
+        player.onEnded = {
+            val ended = _ui.value.nowPlaying
+            viewModelScope.launch(Dispatchers.Main) {
+                if (_ui.value.nowPlaying === ended && player.exoPlayer.playbackState == Player.STATE_ENDED) onArchiveEnded()
+            }
+        }
         player.onStartIgnored = { wantedMs -> viewModelScope.launch(Dispatchers.Main) { beginArchiveLater(wantedMs) } }
         player.onJumpFailed = { wantedMs, opened -> viewModelScope.launch(Dispatchers.Main) { onArchiveJumpFailed(wantedMs, opened) } }
         player.onReady = { reconnect.onPlaying(SystemClock.elapsedRealtime()) }
@@ -197,6 +205,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             while (true) {
                 delay(1000)
                 player.pollProgress()
+                watchArchive()
                 tick++
                 if (tick % 5 == 0) {
                     saveActiveVodProgressIfNeeded()
